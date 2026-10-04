@@ -7,6 +7,8 @@ import com.example.payments.api.dto.SettlePaymentRequest;
 import com.example.payments.domain.IdempotencyOperation;
 import com.example.payments.domain.Payment;
 import com.example.payments.domain.PaymentStatus;
+import com.example.payments.outbox.OutboxService;
+import com.example.payments.outbox.PaymentEventType;
 import com.example.payments.repository.PaymentRepository;
 import com.example.payments.service.exception.InvalidPaymentStateException;
 import com.example.payments.service.exception.PaymentNotFoundException;
@@ -31,15 +33,18 @@ public class PaymentService {
     private final IdempotencyService idempotencyService;
     private final PaymentMapper paymentMapper;
     private final PaymentMetrics metrics;
+    private final OutboxService outbox;
 
     public PaymentService(PaymentRepository paymentRepository,
                           IdempotencyService idempotencyService,
                           PaymentMapper paymentMapper,
-                          PaymentMetrics metrics) {
+                          PaymentMetrics metrics,
+                          OutboxService outbox) {
         this.paymentRepository = paymentRepository;
         this.idempotencyService = idempotencyService;
         this.paymentMapper = paymentMapper;
         this.metrics = metrics;
+        this.outbox = outbox;
     }
 
     @Transactional
@@ -92,7 +97,9 @@ public class PaymentService {
         payment.setCreatedAt(now);
         payment.setUpdatedAt(now);
 
-        return paymentRepository.save(payment);
+        Payment saved = paymentRepository.save(payment);
+        outbox.record(PaymentEventType.PAYMENT_CREATED, saved);
+        return saved;
     }
 
     private Payment authorizePaymentInternal(UUID paymentId) {
@@ -109,7 +116,9 @@ public class PaymentService {
         payment.setAuthorizedAt(now);
         payment.setUpdatedAt(now);
 
-        return paymentRepository.save(payment);
+        Payment saved = paymentRepository.save(payment);
+        outbox.record(PaymentEventType.PAYMENT_AUTHORIZED, saved);
+        return saved;
     }
 
     private Payment settlePaymentInternal(UUID paymentId) {
@@ -126,6 +135,8 @@ public class PaymentService {
         payment.setSettledAt(now);
         payment.setUpdatedAt(now);
 
-        return paymentRepository.save(payment);
+        Payment saved = paymentRepository.save(payment);
+        outbox.record(PaymentEventType.PAYMENT_SETTLED, saved);
+        return saved;
     }
 }

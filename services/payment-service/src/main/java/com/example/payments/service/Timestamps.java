@@ -11,12 +11,12 @@ import java.time.temporal.ChronoUnit;
  * in exactly that form up front keeps the response to the original request identical to every
  * idempotent replay, which is read back from the database.
  */
-final class Timestamps {
+public final class Timestamps {
 
     private Timestamps() {
     }
 
-    static OffsetDateTime now() {
+    public static OffsetDateTime now() {
         return OffsetDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.MICROS);
     }
 }
