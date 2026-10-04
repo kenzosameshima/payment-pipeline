@@ -1,6 +1,7 @@
 package com.example.payments.api;
 
 import com.example.payments.support.PostgresTestConfig;
+import com.jayway.jsonpath.JsonPath;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -57,7 +58,7 @@ class PaymentConcurrencyTest {
         double executedBefore = outcome("CREATE_PAYMENT", "executed");
         double replayedBefore = outcome("CREATE_PAYMENT", "replayed");
 
-        List<ResponseEntity<Map>> responses = runInParallel(
+        List<ResponseEntity<String>> responses = runInParallel(
                 () -> createPayment(key, merchantReference));
 
         assertThat(outcome("CREATE_PAYMENT", "executed") - executedBefore)
@@ -68,9 +69,9 @@ class PaymentConcurrencyTest {
         assertThat(responses).extracting(r -> r.getStatusCode().value())
                 .as("every duplicate gets the original result, none fails")
                 .containsOnly(201);
-        Set<Map> distinctBodies = responses.stream().map(ResponseEntity::getBody).collect(Collectors.toSet());
+        Set<String> distinctBodies = responses.stream().map(ResponseEntity::getBody).collect(Collectors.toSet());
         assertThat(distinctBodies)
-                .as("a replay returns exactly the response of the original request")
+                .as("a replay returns exactly the response of the original request, as raw text")
                 .hasSize(1);
 
         assertThat(count("SELECT count(*) FROM payments WHERE merchant_reference = ?", merchantReference))
@@ -82,11 +83,10 @@ class PaymentConcurrencyTest {
 
     @Test
     void parallelAuthorizeWithSameKeyTransitionsOnceAndReplaysTheResult() throws Exception {
-        String paymentId = createPayment("create-" + UUID.randomUUID(), "ORDER-" + UUID.randomUUID())
-                .getBody().get("paymentId").toString();
+        String paymentId = paymentIdOf(createPayment("create-" + UUID.randomUUID(), "ORDER-" + UUID.randomUUID()));
         String key = "authorize-" + UUID.randomUUID();
 
-        List<ResponseEntity<Map>> responses = runInParallel(() -> authorize(paymentId, key));
+        List<ResponseEntity<String>> responses = runInParallel(() -> authorize(paymentId, key));
 
         assertThat(responses).extracting(r -> r.getStatusCode().value()).containsOnly(200);
         assertThat(responses.stream().map(ResponseEntity::getBody).collect(Collectors.toSet()))
@@ -98,10 +98,9 @@ class PaymentConcurrencyTest {
 
     @Test
     void parallelAuthorizeWithDifferentKeysLetsExactlyOneWin() throws Exception {
-        String paymentId = createPayment("create-" + UUID.randomUUID(), "ORDER-" + UUID.randomUUID())
-                .getBody().get("paymentId").toString();
+        String paymentId = paymentIdOf(createPayment("create-" + UUID.randomUUID(), "ORDER-" + UUID.randomUUID()));
 
-        List<ResponseEntity<Map>> responses = runInParallel(
+        List<ResponseEntity<String>> responses = runInParallel(
                 () -> authorize(paymentId, "authorize-" + UUID.randomUUID()));
 
         List<Integer> statuses = responses.stream().map(r -> r.getStatusCode().value()).toList();
@@ -118,7 +117,7 @@ class PaymentConcurrencyTest {
     void failedOperationDoesNotConsumeItsIdempotencyKey() {
         String key = "authorize-missing-" + UUID.randomUUID();
 
-        ResponseEntity<Map> response = authorize(UUID.randomUUID().toString(), key);
+        ResponseEntity<String> response = authorize(UUID.randomUUID().toString(), key);
 
         assertThat(response.getStatusCode().value()).isEqualTo(404);
         assertThat(count("SELECT count(*) FROM idempotency_records WHERE idempotency_key = ?", key))
@@ -145,27 +144,58 @@ class PaymentConcurrencyTest {
         assertThat(http.getForEntity("/actuator/health/readiness", String.class).getStatusCode().value()).isEqualTo(200);
     }
 
+    @Test
+    void replayReturnsTheOriginalResponseByteForByte() {
+        String key = "create-" + UUID.randomUUID();
+        String merchantReference = "ORDER-" + UUID.randomUUID();
+
+        ResponseEntity<String> original = createPayment(key, merchantReference);
+        ResponseEntity<String> replay = createPayment(key, merchantReference);
+
+        assertThat(original.getStatusCode().value()).isEqualTo(201);
+        assertThat(replay.getBody())
+                .as("raw text, not parsed JSON: 125.5 and 125.5000 parse to the same number")
+                .isEqualTo(original.getBody());
+    }
+
+    @Test
+    void rejectsAmountsThatThePrecisionOfTheColumnWouldSilentlyRound() {
+        String merchantReference = "ORDER-" + UUID.randomUUID();
+
+        ResponseEntity<String> response = post("/api/v1/payments", "create-" + UUID.randomUUID(), Map.of(
+                "merchantReference", merchantReference,
+                "amount", "10.123456",
+                "currency", "USD"));
+
+        assertThat(response.getStatusCode().value()).isEqualTo(400);
+        assertThat(count("SELECT count(*) FROM payments WHERE merchant_reference = ?", merchantReference)).isZero();
+    }
+
     private double outcome(String operation, String outcome) {
         return meters.counter("payments.idempotency", "operation", operation, "outcome", outcome).count();
     }
 
-    private ResponseEntity<Map> createPayment(String idempotencyKey, String merchantReference) {
+    private ResponseEntity<String> createPayment(String idempotencyKey, String merchantReference) {
         return post("/api/v1/payments", idempotencyKey, Map.of(
                 "merchantReference", merchantReference,
-                "amount", "125.50",
+                "amount", "125.5",
                 "currency", "USD"));
     }
 
-    private ResponseEntity<Map> authorize(String paymentId, String idempotencyKey) {
+    private ResponseEntity<String> authorize(String paymentId, String idempotencyKey) {
         return post("/api/v1/payments/" + paymentId + "/authorize", idempotencyKey,
                 Map.of("authorizationCode", "AUTH-001"));
     }
 
-    private ResponseEntity<Map> post(String path, String idempotencyKey, Map<String, String> body) {
+    private ResponseEntity<String> post(String path, String idempotencyKey, Map<String, String> body) {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
         headers.set("Idempotency-Key", idempotencyKey);
-        return http.postForEntity(path, new HttpEntity<>(body, headers), Map.class);
+        return http.postForEntity(path, new HttpEntity<>(body, headers), String.class);
+    }
+
+    private String paymentIdOf(ResponseEntity<String> response) {
+        return JsonPath.read(response.getBody(), "$.paymentId");
     }
 
     private long count(String sql, Object... args) {
@@ -173,12 +203,12 @@ class PaymentConcurrencyTest {
     }
 
     /** Releases all callers at the same instant to maximise contention. */
-    private List<ResponseEntity<Map>> runInParallel(Callable<ResponseEntity<Map>> call) throws Exception {
+    private List<ResponseEntity<String>> runInParallel(Callable<ResponseEntity<String>> call) throws Exception {
         ExecutorService pool = Executors.newFixedThreadPool(PARALLEL_REQUESTS);
         try {
             CountDownLatch ready = new CountDownLatch(PARALLEL_REQUESTS);
             CountDownLatch go = new CountDownLatch(1);
-            List<Future<ResponseEntity<Map>>> futures = new ArrayList<>();
+            List<Future<ResponseEntity<String>>> futures = new ArrayList<>();
             for (int i = 0; i < PARALLEL_REQUESTS; i++) {
                 futures.add(pool.submit(() -> {
                     ready.countDown();
@@ -189,8 +219,8 @@ class PaymentConcurrencyTest {
             ready.await();
             go.countDown();
 
-            List<ResponseEntity<Map>> responses = new ArrayList<>();
-            for (Future<ResponseEntity<Map>> future : futures) {
+            List<ResponseEntity<String>> responses = new ArrayList<>();
+            for (Future<ResponseEntity<String>> future : futures) {
                 responses.add(future.get(60, TimeUnit.SECONDS));
             }
             return responses;

@@ -20,6 +20,13 @@ import java.util.UUID;
 @Service
 public class PaymentService {
 
+    /**
+     * Scale of payments.amount (NUMERIC(19,4)). Holding the amount at the stored scale from the start
+     * makes the response to the original request identical to every replay, which is read back from
+     * the database. The request is validated to have at most this many decimals, so this never rounds.
+     */
+    private static final int AMOUNT_SCALE = 4;
+
     private final PaymentRepository paymentRepository;
     private final IdempotencyService idempotencyService;
     private final PaymentMapper paymentMapper;
@@ -78,7 +85,7 @@ public class PaymentService {
         Payment payment = new Payment();
         payment.setId(UUID.randomUUID());
         payment.setMerchantReference(request.getMerchantReference());
-        payment.setAmount(request.getAmount());
+        payment.setAmount(request.getAmount().setScale(AMOUNT_SCALE));
         payment.setCurrency(request.getCurrency().toUpperCase(Locale.ROOT));
         payment.setStatus(PaymentStatus.CREATED);
         metrics.paymentTransitioned(PaymentStatus.CREATED);

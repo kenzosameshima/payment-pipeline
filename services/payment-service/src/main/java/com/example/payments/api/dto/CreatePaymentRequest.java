@@ -1,6 +1,7 @@
 package com.example.payments.api.dto;
 
 import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
@@ -16,6 +17,7 @@ public class CreatePaymentRequest {
 
     @NotNull(message = "amount is required")
     @DecimalMin(value = "0.01", inclusive = true, message = "amount must be greater than zero")
+    @Digits(integer = 15, fraction = 4, message = "amount must have at most 15 integer digits and 4 decimal places")
     private BigDecimal amount;
 
     @NotBlank(message = "currency is required")

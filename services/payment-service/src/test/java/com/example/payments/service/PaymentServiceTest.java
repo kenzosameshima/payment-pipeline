@@ -50,7 +50,9 @@ class PaymentServiceTest {
 
         assertNotNull(response.getPaymentId());
         assertEquals("ORDER-1001", response.getMerchantReference());
-        assertEquals(new BigDecimal("125.20"), response.getAmount());
+        // BigDecimal.equals is scale-sensitive: amounts are held at the column scale (4), so the
+        // original response matches idempotent replays read back from the database.
+        assertEquals(new BigDecimal("125.2000"), response.getAmount());
         assertEquals("USD", response.getCurrency());
         assertEquals(PaymentStatus.CREATED, response.getStatus());
         assertNotNull(response.getCreatedAt());

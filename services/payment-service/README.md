@@ -71,13 +71,20 @@ Response:
 {
   "paymentId": "550e8400-e29b-41d4-a716-446655440000",
   "merchantReference": "ORDER-1001",
-  "amount": 125.50,
+  "amount": 125.5000,
   "currency": "USD",
   "status": "CREATED",
-  "createdAt": "2026-04-10T10:15:30Z",
-  "updatedAt": "2026-04-10T10:15:30Z"
+  "createdAt": "2026-04-10T10:15:30.123456Z",
+  "authorizedAt": null,
+  "settledAt": null,
+  "updatedAt": "2026-04-10T10:15:30.123456Z"
 }
 ```
+
+Amounts accept at most 15 integer digits and 4 decimal places (the `NUMERIC(19,4)` column);
+anything more precise is rejected with `VALIDATION_ERROR` instead of being rounded silently.
+Amounts are always returned at the stored scale (`125.5000`) and timestamps in UTC with
+microsecond precision, so a replayed response is identical to the original, byte for byte.
 
 ### Authorize Payment
 
