@@ -7,12 +7,15 @@ FROM maven:3.9.9-eclipse-temurin-21 AS builder
 WORKDIR /build
 # Maven needs the POM of every module the parent lists, even when only one is built.
 COPY pom.xml .
+COPY libs/messaging/pom.xml libs/messaging/pom.xml
 COPY services/payment-service/pom.xml services/payment-service/pom.xml
 COPY services/ledger-service/pom.xml services/ledger-service/pom.xml
-RUN mvn -B -q -pl services/payment-service -am dependency:go-offline
-
+COPY libs/messaging/src libs/messaging/src
 COPY services/payment-service/src services/payment-service/src
-RUN mvn -B -q -pl services/payment-service -am package -DskipTests
+# The Maven repository is a BuildKit cache mount: dependencies download once, and a slow or failed
+# download does not start over on the next build. (A separate dependency:go-offline step is not needed,
+# and it resolves more than the build uses.)
+RUN --mount=type=cache,target=/root/.m2 mvn -B -q -pl services/payment-service -am package -DskipTests
 
 # Runtime stage
 FROM eclipse-temurin:21-jre-alpine
