@@ -17,6 +17,10 @@ public interface OutboxEventRepository extends JpaRepository<OutboxEvent, Long> 
 
     long countByPublishedAtIsNull();
 
+    /** Creation time of the oldest event still waiting for the relay, or null if nothing is waiting. */
+    @Query("select min(e.createdAt) from OutboxEvent e where e.publishedAt is null")
+    OffsetDateTime findOldestUnpublishedCreatedAt();
+
     @Modifying
     @Query("delete from OutboxEvent e where e.publishedAt is not null and e.publishedAt < :cutoff")
     int deletePublishedBefore(@Param("cutoff") OffsetDateTime cutoff);

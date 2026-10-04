@@ -35,7 +35,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * the README makes: one business execution per (operation, idempotency key), and no 5xx
  * under contention.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = "outbox.relay.enabled=false")
 @AutoConfigureObservability
 @Import(PostgresTestConfig.class)
 class PaymentConcurrencyTest {
