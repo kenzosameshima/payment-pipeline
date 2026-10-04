@@ -8,7 +8,15 @@ public enum PaymentEventType {
 
     PAYMENT_CREATED("PaymentCreated"),
     PAYMENT_AUTHORIZED("PaymentAuthorized"),
-    PAYMENT_SETTLED("PaymentSettled");
+    PAYMENT_SETTLED("PaymentSettled"),
+    /** The authorization was refused; the payload carries the reason. */
+    PAYMENT_DECLINED("PaymentDeclined"),
+    /** The payment was cancelled before settlement. */
+    PAYMENT_VOIDED("PaymentVoided"),
+    /** A settlement command could not be applied (the payment is not AUTHORIZED); the state is unchanged. */
+    PAYMENT_SETTLEMENT_REJECTED("PaymentSettlementRejected"),
+    /** A void command could not be applied (the payment is already SETTLED); the state is unchanged. */
+    PAYMENT_VOID_REJECTED("PaymentVoidRejected");
 
     private final String wireName;
 

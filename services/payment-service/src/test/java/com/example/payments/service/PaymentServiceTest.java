@@ -33,7 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @Import({PostgresTestConfig.class, PaymentService.class, IdempotencyService.class, PaymentMapper.class,
-        PaymentMetrics.class, SimpleMeterRegistry.class, PaymentEvents.class, OutboxWriter.class, OutboxRepository.class,
+        PaymentMetrics.class, SimpleMeterRegistry.class, PaymentLifecycle.class, PaymentEvents.class, OutboxWriter.class, OutboxRepository.class,
         JacksonConfig.class})
 @ImportAutoConfiguration(JdbcClientAutoConfiguration.class)
 class PaymentServiceTest {

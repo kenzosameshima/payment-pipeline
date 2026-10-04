@@ -44,6 +44,12 @@ public class Payment {
     @Column(name = "settled_at")
     private OffsetDateTime settledAt;
 
+    @Column(name = "voided_at")
+    private OffsetDateTime voidedAt;
+
+    @Column(name = "decline_reason", length = 255)
+    private String declineReason;
+
     @Version
     @Column(nullable = false)
     private Long version;
@@ -118,6 +124,22 @@ public class Payment {
 
     public void setSettledAt(OffsetDateTime settledAt) {
         this.settledAt = settledAt;
+    }
+
+    public OffsetDateTime getVoidedAt() {
+        return voidedAt;
+    }
+
+    public void setVoidedAt(OffsetDateTime voidedAt) {
+        this.voidedAt = voidedAt;
+    }
+
+    public String getDeclineReason() {
+        return declineReason;
+    }
+
+    public void setDeclineReason(String declineReason) {
+        this.declineReason = declineReason;
     }
 
     public Long getVersion() {

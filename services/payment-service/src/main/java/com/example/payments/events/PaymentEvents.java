@@ -27,8 +27,16 @@ public class PaymentEvents {
         this.outbox = outbox;
     }
 
+    // Each entry point carries the annotation: the call below is on this object, so it does not pass
+    // through the transactional proxy, and the check must happen before anything else does.
     @Transactional(propagation = Propagation.MANDATORY)
     public void record(PaymentEventType type, Payment payment) {
+        record(type, payment, null);
+    }
+
+    /** @param reason why, for events that need one (a decline or a rejection); null otherwise */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void record(PaymentEventType type, Payment payment, String reason) {
         UUID eventId = UUID.randomUUID();
         PaymentEventPayload payload = new PaymentEventPayload(
                 eventId,
@@ -38,7 +46,8 @@ public class PaymentEvents {
                 payment.getMerchantReference(),
                 payment.getAmount().toPlainString(),
                 payment.getCurrency(),
-                payment.getStatus().name());
+                payment.getStatus().name(),
+                reason);
 
         outbox.record(eventId, TOPIC, payment.getId(), type.wireName(), payload);
     }
