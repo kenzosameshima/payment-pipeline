@@ -1,40 +1,53 @@
 # Payment Processing API
 
-Production-ready REST API for payment creation, authorization, and settlement with idempotent processing guarantees and comprehensive error handling.
+REST API for payment creation, authorization, and settlement with idempotent processing guarantees, optimistic locking and standardized error handling. It is the first service of the [payment-pipeline](../../README.md).
 
 ## Quick Start
 
 ### Prerequisites
 
 - JDK 21+
-- Maven 3.9+
-- PostgreSQL 16+ (or use Docker)
+- Docker (PostgreSQL for local runs, and for the integration tests via Testcontainers)
+
+The Maven wrapper at the repository root (`./mvnw`) is used for builds; no global Maven is needed.
 
 ### Option 1: Docker Compose (Recommended)
 
+From the repository root:
+
 ```bash
-docker-compose up
+docker compose up --build
 ```
 
 The API starts on `http://localhost:8080` and PostgreSQL is configured automatically.
 
 ### Option 2: Local Development
 
-1. **Create PostgreSQL database:**
+1. **Start PostgreSQL:**
    ```bash
-   createdb payments
-   createuser payments_user with password 'payments_pass'
+   docker compose up -d postgres
    ```
 
-2. **Run the application:**
+2. **Run the application** (from the repository root):
    ```bash
-   mvn spring-boot:run
+   ./mvnw -pl services/payment-service spring-boot:run
    ```
 
 3. **Verify it's running:**
    ```bash
-   curl http://localhost:8080/health
+   curl http://localhost:8080/actuator/health
    ```
+
+### Operational endpoints
+
+| Endpoint | Purpose |
+|----------|---------|
+| `/actuator/health/liveness`, `/actuator/health/readiness` | Kubernetes-style probes |
+| `/actuator/prometheus` | Prometheus scrape endpoint |
+
+Business metrics: `payments_idempotency_total{operation,outcome}` (`executed`, `replayed`,
+`in_progress`) and `payments_transitions_total{status}`. Both count only after the transaction
+commits, so a failed commit is never reported as success.
 
 ## API Usage
 
@@ -129,13 +142,16 @@ Invalid transitions are rejected with HTTP 422.
 
 Each operation uses operation-scoped idempotency keys and an atomic database flow:
 
-1. **First request for (operation, key)** inserts a `PROCESSING` marker row.
+1. **The key is claimed with `INSERT ... ON CONFLICT DO NOTHING`**, which inserts a `PROCESSING` marker row. A duplicate is an ordinary result, not an exception.
 2. **Only the request that inserted the marker executes business logic.**
-3. On success, marker row is updated to `COMPLETED` with the resulting `payment_id`.
-4. Retries with the same key replay the persisted result.
-5. If another request arrives while the first one is still running, API returns HTTP 409 (`IDEMPOTENCY_REQUEST_IN_PROGRESS`).
+3. On success, the marker row is updated to `COMPLETED` with the resulting `payment_id`, in the same transaction as the business change.
+4. Concurrent duplicates block on the unique index until the first transaction finishes. If it committed, they replay the persisted result; if it rolled back, one of them claims the key and executes.
+5. Later retries with the same key replay the persisted result, identical to the original response.
+6. If business logic fails, the transaction rolls back and the marker with it, so the key can be reused.
 
-This guarantees no duplicate business execution for the same `(operation, idempotency_key)` pair under concurrency.
+This guarantees no duplicate business execution for the same `(operation, idempotency_key)` pair under concurrency. `PaymentConcurrencyTest` verifies it by sending 50 simultaneous requests with one key against a real PostgreSQL and asserting a single execution, identical responses and no server errors.
+
+`IDEMPOTENCY_REQUEST_IN_PROGRESS` (HTTP 409) is retained as a defensive response for a visible `PROCESSING` marker, which the blocking behavior above makes unlikely in practice.
 
 ## Error Handling
 
@@ -186,36 +202,32 @@ Migrations apply automatically via Flyway on startup.
 ### Run All Tests
 
 ```bash
-mvn clean test
+./mvnw -pl services/payment-service test
 ```
 
-**Test Coverage:**
-- 14 total tests
-- Payment service layer (5 tests)
-- Idempotency orchestration (6 tests)
-- Repository persistence (3 tests)
+Docker must be running: integration tests start a PostgreSQL 16 container with Testcontainers
+(no in-memory database; the guarantees depend on PostgreSQL's transaction semantics).
 
-All tests use H2 with PostgreSQL compatibility mode.
+| Suite | Style | What it covers |
+|-------|-------|----------------|
+| `PaymentConcurrencyTest` | Full HTTP, real PostgreSQL | 50 parallel requests: same-key replay, state-machine races, failed operations release their key, metrics, probes |
+| `PaymentServiceTest` | Persistence slice, real PostgreSQL | Create, authorize, settle and error paths |
+| `IdempotencyServiceTest` | Unit (Mockito) | Claim, replay, in-progress and failure paths, metric outcomes |
+| `*RepositoryTest` | Persistence slice, real PostgreSQL | Mapping and the unique `(operation, key)` constraint |
 
 ## Docker Deployment
 
+The image is built from the repository root because the service inherits the parent POM:
+
 ```bash
-# Build
-docker build -t payment-processing-api:latest .
-
-# Run locally
-docker-compose up
-
-# Push to registry
-docker tag payment-processing-api:latest registry.example.com/payment-processing-api:latest
-docker push registry.example.com/payment-processing-api:latest
+docker build -f services/payment-service/Dockerfile -t payment-service:latest .
+docker compose up --build
 ```
 
 ## CI/CD
 
-GitHub Actions workflows:
-- **Build & Test** — On push/PR to main/develop
-- **CodeQL** — Security scanning
+GitHub Actions workflows (repository root):
+- **Build & Test** — `./mvnw verify` on push/PR to `main`
 - **Dependabot** — Dependency updates
 
 ## Future Enhancements
@@ -223,8 +235,8 @@ GitHub Actions workflows:
 - [ ] Authentication & authorization (Spring Security + OAuth 2.0)
 - [ ] API rate limiting & throttling
 - [ ] Structured logging (SLF4J + ELK)
-- [ ] Metrics collection (Micrometer + Prometheus)
-- [ ] Distributed tracing (Spring Cloud Sleuth)
+- [x] Metrics collection (Micrometer + Prometheus)
+- [ ] Distributed tracing (OpenTelemetry)
 - [ ] OpenAPI/Swagger documentation
 - [ ] Load testing (Gatling/JMeter)
 - [ ] Data encryption at rest
