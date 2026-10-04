@@ -1,0 +1,36 @@
+spring:
+  sql:
+    init:
+      # Run the canonical DDL the services copy into their migrations, so it cannot drift from the code.
+      mode: always
+      schema-locations: classpath:messaging/schema.sql
+  kafka:
+    consumer:
+      group-id: messaging-test
+      auto-offset-reset: earliest
+      enable-auto-commit: false
+    listener:
+      ack-mode: record
+    producer:
+      acks: all
+      properties:
+        enable.idempotence: true
+        max.block.ms: 5000
+        request.timeout.ms: 5000
+        delivery.timeout.ms: 10000
+
+messaging:
+  consumer:
+    retry:
+      max-retries: 3
+      initial-interval: 50ms
+      max-interval: 200ms
+  dedup:
+    enabled: true
+    purge:
+      enabled: false
+
+outbox:
+  enabled: true
+  relay:
+    poll-interval: 100ms
