@@ -1,5 +1,6 @@
 package com.example.payments.service;
 
+import com.example.messaging.MessagingTime;
 import com.example.payments.domain.Payment;
 import com.example.payments.domain.PaymentStatus;
 import com.example.payments.events.PaymentEventType;
@@ -47,7 +48,7 @@ public class PaymentLifecycle {
     }
 
     public Payment create(String merchantReference, BigDecimal amount, String currency) {
-        OffsetDateTime now = Timestamps.now();
+        OffsetDateTime now = MessagingTime.now();
 
         Payment payment = new Payment();
         payment.setId(UUID.randomUUID());
@@ -64,7 +65,7 @@ public class PaymentLifecycle {
     public Payment authorize(Payment payment) {
         require(payment, "Only CREATED payments can be authorized", PaymentStatus.CREATED);
 
-        OffsetDateTime now = Timestamps.now();
+        OffsetDateTime now = MessagingTime.now();
         payment.setStatus(PaymentStatus.AUTHORIZED);
         payment.setAuthorizedAt(now);
         payment.setUpdatedAt(now);
@@ -77,7 +78,7 @@ public class PaymentLifecycle {
 
         payment.setStatus(PaymentStatus.DECLINED);
         payment.setDeclineReason(reason);
-        payment.setUpdatedAt(Timestamps.now());
+        payment.setUpdatedAt(MessagingTime.now());
 
         return saveAndRecord(payment, PaymentStatus.DECLINED, PaymentEventType.PAYMENT_DECLINED, reason);
     }
@@ -85,7 +86,7 @@ public class PaymentLifecycle {
     public Payment settle(Payment payment) {
         require(payment, "Only AUTHORIZED payments can be settled", PaymentStatus.AUTHORIZED);
 
-        OffsetDateTime now = Timestamps.now();
+        OffsetDateTime now = MessagingTime.now();
         payment.setStatus(PaymentStatus.SETTLED);
         payment.setSettledAt(now);
         payment.setUpdatedAt(now);
@@ -96,7 +97,7 @@ public class PaymentLifecycle {
     public Payment voidPayment(Payment payment) {
         require(payment, "Only CREATED or AUTHORIZED payments can be voided", PaymentStatus.CREATED, PaymentStatus.AUTHORIZED);
 
-        OffsetDateTime now = Timestamps.now();
+        OffsetDateTime now = MessagingTime.now();
         payment.setStatus(PaymentStatus.VOIDED);
         payment.setVoidedAt(now);
         payment.setUpdatedAt(now);

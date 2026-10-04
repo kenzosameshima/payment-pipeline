@@ -1,8 +1,8 @@
 package com.example.payments.events;
 
+import com.example.messaging.MessagingTime;
 import com.example.messaging.outbox.OutboxWriter;
 import com.example.payments.domain.Payment;
-import com.example.payments.service.Timestamps;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -41,7 +41,7 @@ public class PaymentEvents {
         PaymentEventPayload payload = new PaymentEventPayload(
                 eventId,
                 type.wireName(),
-                Timestamps.now(),
+                MessagingTime.now(),
                 payment.getId(),
                 payment.getMerchantReference(),
                 payment.getAmount().toPlainString(),

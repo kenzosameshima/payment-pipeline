@@ -1,5 +1,6 @@
 package com.example.payments.service;
 
+import com.example.messaging.MessagingTime;
 import com.example.payments.domain.IdempotencyOperation;
 import com.example.payments.domain.IdempotencyRecord;
 import com.example.payments.domain.IdempotencyRecordStatus;
@@ -35,7 +36,7 @@ public class IdempotencyService {
     public Payment execute(IdempotencyOperation operation,
                            String idempotencyKey,
                            Supplier<Payment> operationHandler) {
-        boolean claimed = idempotencyRecordRepository.claimKey(operation, idempotencyKey, Timestamps.now()) == 1;
+        boolean claimed = idempotencyRecordRepository.claimKey(operation, idempotencyKey, MessagingTime.now()) == 1;
         IdempotencyRecord record = idempotencyRecordRepository
                 .findByOperationAndIdempotencyKey(operation, idempotencyKey)
                 .orElseThrow(() -> new IdempotencyConflictException(operation.name(), idempotencyKey));
@@ -74,7 +75,7 @@ public class IdempotencyService {
     private void completeRecord(IdempotencyRecord record, UUID paymentId) {
         record.setStatus(IdempotencyRecordStatus.COMPLETED);
         record.setPaymentId(paymentId);
-        record.setUpdatedAt(Timestamps.now());
+        record.setUpdatedAt(MessagingTime.now());
         idempotencyRecordRepository.saveAndFlush(record);
     }
 }
