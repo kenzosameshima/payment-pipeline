@@ -1,4 +1,4 @@
-package com.example.payments.outbox;
+package com.example.payments.events;
 
 import com.example.payments.domain.Payment;
 import com.example.payments.support.PaymentApi;
@@ -35,7 +35,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = "outbox.relay.enabled=false")
 @Import(PostgresTestConfig.class)
-class OutboxRecordingTest {
+class PaymentEventRecordingTest {
 
     @Autowired
     private TestRestTemplate http;
@@ -44,7 +44,7 @@ class OutboxRecordingTest {
     private JdbcTemplate jdbc;
 
     @Autowired
-    private OutboxService outboxService;
+    private PaymentEvents events;
 
     private PaymentApi api;
 
@@ -146,7 +146,7 @@ class OutboxRecordingTest {
 
     @Test
     void theOutboxCannotBeWrittenOutsideATransaction() {
-        assertThatThrownBy(() -> outboxService.record(PaymentEventType.PAYMENT_CREATED, new Payment()))
+        assertThatThrownBy(() -> events.record(PaymentEventType.PAYMENT_CREATED, new Payment()))
                 .isInstanceOf(IllegalTransactionStateException.class);
     }
 

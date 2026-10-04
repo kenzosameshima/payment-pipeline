@@ -1,4 +1,4 @@
-package com.example.payments.outbox;
+package com.example.payments.events;
 
 import java.time.OffsetDateTime;
 import java.util.UUID;

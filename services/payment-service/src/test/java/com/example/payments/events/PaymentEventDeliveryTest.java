@@ -1,4 +1,4 @@
-package com.example.payments.outbox;
+package com.example.payments.events;
 
 import com.example.payments.api.dto.AuthorizePaymentRequest;
 import com.example.payments.api.dto.CreatePaymentRequest;
@@ -38,7 +38,7 @@ import static org.awaitility.Awaitility.await;
  */
 @SpringBootTest(properties = "outbox.relay.poll-interval=100ms")
 @Import({PostgresTestConfig.class, RedpandaTestConfig.class})
-class OutboxRelayKafkaTest {
+class PaymentEventDeliveryTest {
 
     @Autowired
     private PaymentService paymentService;
@@ -48,9 +48,6 @@ class OutboxRelayKafkaTest {
 
     @Autowired
     private RedpandaContainer redpanda;
-
-    @Autowired
-    private OutboxProperties properties;
 
     @Test
     void forwardsEveryTransitionKeyedByPaymentIdInTheOrderItHappened() {
@@ -122,7 +119,7 @@ class OutboxRelayKafkaTest {
 
         List<ConsumerRecord<String, String>> matching = new ArrayList<>();
         try (KafkaConsumer<String, String> consumer = new KafkaConsumer<>(config)) {
-            consumer.subscribe(List.of(properties.topic()));
+            consumer.subscribe(List.of(PaymentEvents.TOPIC));
             long deadline = System.nanoTime() + timeout.toNanos();
             long listenUntil = 0;
             while (System.nanoTime() < deadline) {

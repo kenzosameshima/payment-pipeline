@@ -25,13 +25,13 @@ spring:
         enable.idempotence: true
         # The relay holds a database transaction while it calls the broker, so every wait is bounded:
         # metadata lookup, one request, and the whole delivery. outbox.send-timeout must stay above
-        # delivery.timeout.ms (see OutboxProperties).
+        # delivery.timeout.ms (see OutboxProperties in the messaging library).
         max.block.ms: 5000
         request.timeout.ms: 5000
         delivery.timeout.ms: 10000
 
 outbox:
-  topic: payment.events
+  enabled: true
   batch-size: 100
   send-timeout: 15s
   retention: 24h

@@ -7,8 +7,8 @@ import com.example.payments.api.dto.SettlePaymentRequest;
 import com.example.payments.domain.IdempotencyOperation;
 import com.example.payments.domain.Payment;
 import com.example.payments.domain.PaymentStatus;
-import com.example.payments.outbox.OutboxService;
-import com.example.payments.outbox.PaymentEventType;
+import com.example.payments.events.PaymentEventType;
+import com.example.payments.events.PaymentEvents;
 import com.example.payments.repository.PaymentRepository;
 import com.example.payments.service.exception.InvalidPaymentStateException;
 import com.example.payments.service.exception.PaymentNotFoundException;
@@ -33,18 +33,18 @@ public class PaymentService {
     private final IdempotencyService idempotencyService;
     private final PaymentMapper paymentMapper;
     private final PaymentMetrics metrics;
-    private final OutboxService outbox;
+    private final PaymentEvents events;
 
     public PaymentService(PaymentRepository paymentRepository,
                           IdempotencyService idempotencyService,
                           PaymentMapper paymentMapper,
                           PaymentMetrics metrics,
-                          OutboxService outbox) {
+                          PaymentEvents events) {
         this.paymentRepository = paymentRepository;
         this.idempotencyService = idempotencyService;
         this.paymentMapper = paymentMapper;
         this.metrics = metrics;
-        this.outbox = outbox;
+        this.events = events;
     }
 
     @Transactional
@@ -98,7 +98,7 @@ public class PaymentService {
         payment.setUpdatedAt(now);
 
         Payment saved = paymentRepository.save(payment);
-        outbox.record(PaymentEventType.PAYMENT_CREATED, saved);
+        events.record(PaymentEventType.PAYMENT_CREATED, saved);
         return saved;
     }
 
@@ -117,7 +117,7 @@ public class PaymentService {
         payment.setUpdatedAt(now);
 
         Payment saved = paymentRepository.save(payment);
-        outbox.record(PaymentEventType.PAYMENT_AUTHORIZED, saved);
+        events.record(PaymentEventType.PAYMENT_AUTHORIZED, saved);
         return saved;
     }
 
@@ -136,7 +136,7 @@ public class PaymentService {
         payment.setUpdatedAt(now);
 
         Payment saved = paymentRepository.save(payment);
-        outbox.record(PaymentEventType.PAYMENT_SETTLED, saved);
+        events.record(PaymentEventType.PAYMENT_SETTLED, saved);
         return saved;
     }
 }

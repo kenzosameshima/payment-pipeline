@@ -1,4 +1,4 @@
-package com.example.payments.outbox;
+package com.example.payments.events;
 
 /**
  * Event names on the wire (the {@code event-type} header and the {@code eventType} payload field).

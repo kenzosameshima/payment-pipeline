@@ -1,5 +1,6 @@
-package com.example.payments.outbox;
+package com.example.payments.events;
 
+import com.example.messaging.outbox.OutboxWriter;
 import com.example.payments.support.PaymentApi;
 import com.example.payments.support.PostgresTestConfig;
 import org.junit.jupiter.api.Test;
@@ -25,7 +26,7 @@ import static org.mockito.Mockito.doThrow;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = "outbox.relay.enabled=false")
 @Import(PostgresTestConfig.class)
-class OutboxAtomicityTest {
+class PaymentEventAtomicityTest {
 
     @Autowired
     private TestRestTemplate http;
@@ -34,7 +35,7 @@ class OutboxAtomicityTest {
     private JdbcTemplate jdbc;
 
     @MockitoSpyBean
-    private OutboxService outboxService;
+    private OutboxWriter outbox;
 
     @Test
     void aPaymentIsNotCreatedWhenItsEventCannotBeWritten() {
@@ -42,8 +43,8 @@ class OutboxAtomicityTest {
         String merchantReference = "ORDER-" + UUID.randomUUID();
         // Stub the spy behind the transactional proxy; calling through the proxy here, outside a
         // transaction, would trip the MANDATORY check in the test thread instead.
-        OutboxService spy = AopTestUtils.getUltimateTargetObject(outboxService);
-        doThrow(new IllegalStateException("outbox unavailable")).when(spy).record(any(), any());
+        OutboxWriter spy = AopTestUtils.getUltimateTargetObject(outbox);
+        doThrow(new IllegalStateException("outbox unavailable")).when(spy).record(any(), any(), any(), any(), any());
 
         ResponseEntity<String> response = new PaymentApi(http).create(key, merchantReference);
 
