@@ -1,51 +1,79 @@
 # payment-pipeline
 
-An event-driven payment pipeline built to explore the failure modes of distributed
-transactions: duplicate messages, partial failures and broker downtime. Services
-coordinate through Kafka (Redpanda locally) using the transactional outbox pattern,
-idempotent consumers and a saga with compensation.
+An event-driven order and payment pipeline built to explore the failure modes of distributed transactions:
+duplicate messages, partial failures, participants that never answer, and broker downtime. Services coordinate
+through Kafka (Redpanda locally) using the transactional outbox, idempotent consumers, and an orchestrated saga
+with compensation and timeouts.
 
-> Status: work in progress. Milestones 1 (hardened base), 2 (transactional outbox) and 3 (idempotent
-> consumers) are done;
-> see [docs/roadmap.md](docs/roadmap.md). Design decisions are in [docs/adr](docs/adr).
+> Status: work in progress. Milestones 1 to 4 are done (hardened base, transactional outbox, idempotent consumers,
+> order saga); see [docs/roadmap.md](docs/roadmap.md). Design decisions are in [docs/adr](docs/adr).
 
-## Target architecture
+## Architecture
 
 ```
-Client -> Order Service --+
-                          +-- Kafka --> Payment Service --> Inventory Service
-          outbox table ---+                   |
-                                     Notification / Ledger consumer
+                 commands                                  events
+Client --> Order Service --+--> payment.commands --> Payment Service --+--> payment.events --+--> Order Service (saga)
+           (the saga)      |                                           |                     +--> Ledger Service
+                           +--> inventory.commands --> Inventory Service --> inventory.events --> Order Service (saga)
 ```
 
-Flow: order created -> payment authorized -> inventory reserved -> payment settled.
-If a step fails, earlier steps are compensated (stock released, payment voided).
+Every service owns its database and publishes through a transactional outbox; every consumer applies each message
+exactly once. The order service drives each order through payment and stock:
+
+```
+authorize payment --> reserve stock --> settle payment --> CONFIRMED
+       |                    |                  |
+   declined: REJECTED   short or silent:    rejected or silent:
+                        void the payment    release the stock and void the payment
+                        (CANCELLED)         (CANCELLED), or retry, then NEEDS_ATTENTION
+```
+
+If a step fails or never answers, the earlier steps are compensated. Settlement is the point of no return: it is
+retried, never undone. See [ADR 0003](docs/adr/0003-order-saga.md).
 
 ## Repository layout
 
 | Path | Purpose |
 |------|---------|
 | `libs/messaging` | Shared building blocks: transactional outbox, processed-message record for exactly-once effects, retries and dead letters (Spring Boot auto-configuration) |
-| `services/payment-service` | Payment creation, authorization and settlement with idempotent processing; publishes payment events through a transactional outbox (Spring Boot, PostgreSQL, Flyway, Kafka) |
-| `services/ledger-service` | Consumes payment events and keeps settled totals per currency, exactly once, with bounded retries and a dead-letter topic (Spring Boot, own PostgreSQL, Kafka) |
-| `services/inventory-service` | Stock per SKU and all-or-nothing reservations for orders, driven by commands (Spring Boot, own PostgreSQL, Kafka) |
+| `services/order-service` | Takes orders and drives each one through payment and stock as a saga, with compensation and timeouts (own PostgreSQL) |
+| `services/payment-service` | Payment creation, authorization, settlement, declining and voiding; an HTTP API and a command consumer; publishes payment events (own PostgreSQL) |
+| `services/inventory-service` | Stock per SKU and all-or-nothing reservations for orders, driven by commands (own PostgreSQL) |
+| `services/ledger-service` | Consumes payment events and keeps settled totals per currency, exactly once, with bounded retries and a dead-letter topic (own PostgreSQL) |
 | `docs/adr` | Architecture decision records |
-| `docker-compose.yml` | Local stack: both services, their PostgreSQL databases, Redpanda and Redpanda Console |
+| `docker-compose.yml` | The local stack: the four services, their four PostgreSQL databases, Redpanda and Redpanda Console |
 
 ## Running locally
 
 Prerequisites: JDK 21 and Docker.
 
 ```bash
-# build and test everything (no global Maven install needed)
+# build and test everything (no global Maven install needed; the tests start containers, so Docker must be running)
 ./mvnw verify
 
-# start Postgres, Redpanda and the payment service
+# start the whole stack
 docker compose up --build
 ```
 
-- Payment API: http://localhost:8080
-- Redpanda Console: http://localhost:8089
-- Kafka bootstrap (from the host): `localhost:19092`
+| What | Where |
+|------|-------|
+| Order API | http://localhost:8083 |
+| Payment API | http://localhost:8080 |
+| Ledger balances | http://localhost:8081/api/v1/ledger/balances |
+| Inventory (stock) | http://localhost:8082/api/v1/stock |
+| Redpanda Console | http://localhost:8089 |
+| Kafka bootstrap (from the host) | `localhost:19092` |
 
-See [services/payment-service/README.md](services/payment-service/README.md) for the API.
+Try it: stock some items, then place an order and watch it move.
+
+```bash
+curl -X PUT localhost:8082/api/v1/stock/WIDGET-1 -H 'Content-Type: application/json' -d '{"available": 10}'
+curl -X POST localhost:8083/api/v1/orders -H 'Content-Type: application/json' -H 'Idempotency-Key: demo-1' \
+  -d '{"items":[{"sku":"WIDGET-1","quantity":2}],"amount":"125.50","currency":"USD"}'
+curl localhost:8083/api/v1/orders/<id>          # AWAITING_PAYMENT ... CONFIRMED
+curl localhost:8081/api/v1/ledger/balances      # the settled payment appears here
+```
+
+Each service has its own README: [order](services/order-service/README.md),
+[payment](services/payment-service/README.md), [inventory](services/inventory-service/README.md),
+[ledger](services/ledger-service/README.md), [messaging library](libs/messaging/README.md).

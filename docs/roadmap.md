@@ -9,8 +9,8 @@ Each milestone is shippable on its own.
    database transaction; a relay publishes to Kafka. Solves the dual-write problem.
 3. **Idempotent consumers.** *(done, see [ADR 0002](adr/0002-idempotent-consumers-retries-and-dead-letters.md))*
    Processed-messages table, retries with backoff, dead-letter topic.
-4. **Order and Inventory services with a saga.** Compensation on failure and timeouts
-   for stuck steps.
+4. **Order and Inventory services with a saga.** *(done, see [ADR 0003](adr/0003-order-saga.md))*
+   Compensation on failure and timeouts for stuck steps.
 5. **Failure-injection tests.** Kill a service mid-flow, duplicate messages, broker
    downtime. Document what happens and why state stays consistent.
 6. **Observability and load testing.** OpenTelemetry traces across services, Grafana
