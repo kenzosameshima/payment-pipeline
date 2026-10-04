@@ -1,0 +1,70 @@
+# Ledger Service
+
+Consumes the payment service's events from Kafka and keeps the settled total per currency. It is
+the pipeline's example of an **idempotent consumer**: however many times an event is delivered, and
+however often processing fails, each settlement is counted exactly once. The design and trade-offs are
+in [ADR 0002](../../docs/adr/0002-idempotent-consumers-retries-and-dead-letters.md).
+
+## What it does
+
+| Event (topic `payment.events`) | Effect |
+|--------------------------------|--------|
+| `PaymentSettled` | Writes a ledger entry and adds the amount to the currency's balance |
+| `PaymentCreated`, `PaymentAuthorized`, anything else | Ignored (no trace, no failure) |
+
+```bash
+curl http://localhost:8081/api/v1/ledger/balances
+# [{"currency":"USD","total":120.7500,"entries":2},{"currency":"EUR","total":9.0000,"entries":1}]
+```
+
+## Guarantees
+
+- **Exactly-once effect.** Each event id is recorded in `processed_events` in the same transaction as the
+  entry and the balance increment, using `INSERT ... ON CONFLICT DO NOTHING`. A duplicate does nothing;
+  a failure after the claim rolls the claim back so a retry can still apply it.
+- **A payment settles once.** `ledger_entries.payment_id` is unique, so a second settlement event with a
+  different event id is dropped (`already_settled`).
+- **No lost updates.** The balance is changed with an atomic upsert increment, not read-modify-write, so
+  concurrent consumers cannot overwrite each other.
+- **Bounded retries, then dead letter.** A transient failure is retried 5 times with exponential backoff
+  (0.5 s doubling to 8 s). A malformed message is not retried. Both end up on `payment.events.DLT` with
+  the original key and body and headers describing the failure, and the consumer moves on.
+- **Retries keep order.** They block the partition, so one payment's events are never reordered.
+
+## Operating it
+
+| Metric | Meaning |
+|--------|---------|
+| `ledger_events_total{outcome}` | `applied`, `duplicate`, `already_settled`, `ignored`, `dead_lettered` |
+| `ledger_event_attempt_failures_total` | Failed processing attempts (the first try and each retry) |
+
+Alert on `outcome="dead_lettered"`: a dead letter needs a person. `duplicate` is normal and harmless.
+To reprocess a dead letter after fixing the cause, republish its body to `payment.events`.
+
+Endpoints: `/actuator/health/liveness`, `/actuator/health/readiness`, `/actuator/prometheus`.
+
+## Configuration
+
+| Property | Default | Meaning |
+|----------|---------|---------|
+| `ledger.topic` | `payment.events` | Topic to consume; failures go to `<topic>.DLT` |
+| `ledger.retry.max-retries` | `5` | Retries after the first failed attempt |
+| `ledger.retry.initial-interval` / `multiplier` / `max-interval` | `500ms` / `2.0` / `10s` | Backoff schedule |
+| `ledger.dedup.retention` | `7d` | How long applied-event records are kept; keep above the topic's retention |
+| `spring.kafka.consumer.group-id` | `ledger-service` | Consumer group (offsets are stored under it) |
+
+The service owns its database (`ledger`, port 5433 locally) and never reads the payment service's.
+
+## Running and testing
+
+```bash
+docker compose up --build ledger-service     # also starts its database and Redpanda
+./mvnw -pl services/ledger-service test      # needs Docker
+```
+
+| Suite | What it proves |
+|-------|----------------|
+| `PaymentEventParserTest` | What is accepted and rejected, including producer fields it does not know yet |
+| `LedgerServiceTest` | Real PostgreSQL: duplicate counted once, 20 concurrent deliveries apply once, 30 concurrent settlements lose no update, a failure after the claim releases it, purge |
+| `LedgerConsumerKafkaTest` | Real PostgreSQL and Redpanda: applied, duplicate once, retried then applied once, dead-lettered after the retries while later events flow and the offset is committed, malformed dead-lettered without a retry |
+| `LedgerReplayTest` | Rewinds the consumer group to offset 0 so every event is redelivered, and shows nothing changes |

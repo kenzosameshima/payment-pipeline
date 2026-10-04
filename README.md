@@ -5,7 +5,8 @@ transactions: duplicate messages, partial failures and broker downtime. Services
 coordinate through Kafka (Redpanda locally) using the transactional outbox pattern,
 idempotent consumers and a saga with compensation.
 
-> Status: work in progress. Milestones 1 (hardened base) and 2 (transactional outbox) are done;
+> Status: work in progress. Milestones 1 (hardened base), 2 (transactional outbox) and 3 (idempotent
+> consumers) are done;
 > see [docs/roadmap.md](docs/roadmap.md). Design decisions are in [docs/adr](docs/adr).
 
 ## Target architecture
@@ -25,8 +26,9 @@ If a step fails, earlier steps are compensated (stock released, payment voided).
 | Path | Purpose |
 |------|---------|
 | `services/payment-service` | Payment creation, authorization and settlement with idempotent processing; publishes payment events through a transactional outbox (Spring Boot, PostgreSQL, Flyway, Kafka) |
+| `services/ledger-service` | Consumes payment events and keeps settled totals per currency, exactly once, with bounded retries and a dead-letter topic (Spring Boot, own PostgreSQL, Kafka) |
 | `docs/adr` | Architecture decision records |
-| `docker-compose.yml` | Local infrastructure: PostgreSQL, Redpanda, Redpanda Console, payment-service |
+| `docker-compose.yml` | Local stack: both services, their PostgreSQL databases, Redpanda and Redpanda Console |
 
 ## Running locally
 

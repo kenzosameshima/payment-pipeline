@@ -15,6 +15,24 @@ services:
       timeout: 5s
       retries: 5
 
+  # Each service owns its database. The ledger gets its own server (not an init script on the one
+  # above, which only runs when a data volume is first created).
+  ledger-postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ledger
+      POSTGRES_USER: ledger_user
+      POSTGRES_PASSWORD: ledger_pass
+    ports:
+      - "5433:5432"
+    volumes:
+      - ledger_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ledger_user -d ledger"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
   # Kafka-compatible broker; single node, no JVM, light enough for a laptop.
   redpanda:
     image: docker.redpanda.com/redpandadata/redpanda:v24.2.7
@@ -69,5 +87,30 @@ services:
       start_period: 30s
     restart: unless-stopped
 
+  ledger-service:
+    build:
+      context: .
+      dockerfile: services/ledger-service/Dockerfile
+    ports:
+      - "8081:8081"
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://ledger-postgres:5432/ledger
+      SPRING_DATASOURCE_USERNAME: ledger_user
+      SPRING_DATASOURCE_PASSWORD: ledger_pass
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: redpanda:9092
+    depends_on:
+      ledger-postgres:
+        condition: service_healthy
+      redpanda:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8081/actuator/health/readiness | grep -q UP"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    restart: unless-stopped
+
 volumes:
   postgres_data:
+  ledger_postgres_data:
