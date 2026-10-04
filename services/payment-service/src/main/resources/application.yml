@@ -17,6 +17,14 @@ spring:
   kafka:
     # Host-side address of the Redpanda container started by docker compose.
     bootstrap-servers: localhost:19092
+    consumer:
+      group-id: payment-service
+      # A new consumer group starts from the beginning of the topic: no command is skipped.
+      auto-offset-reset: earliest
+      # Offsets are committed by the listener container after each record is handled.
+      enable-auto-commit: false
+    listener:
+      ack-mode: record
     producer:
       # Every in-sync replica must acknowledge, and the idempotent producer removes duplicates
       # caused by its own internal retries.
@@ -29,6 +37,18 @@ spring:
         max.block.ms: 5000
         request.timeout.ms: 5000
         delivery.timeout.ms: 10000
+
+payments:
+  # The largest amount an AuthorizePayment command can authorize; a larger one is declined.
+  # Quoted on purpose: unquoted, YAML reads 10000.00 as a float and the trailing zero is lost.
+  authorization-limit: "10000.00"
+  commands:
+    topic: payment.commands
+
+# Applied commands are recorded so each is applied exactly once (see the messaging library).
+messaging:
+  dedup:
+    enabled: true
 
 outbox:
   enabled: true

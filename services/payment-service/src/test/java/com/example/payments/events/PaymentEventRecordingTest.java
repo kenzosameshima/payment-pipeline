@@ -33,7 +33,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * can be inspected.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = "outbox.relay.enabled=false")
+        properties = {"outbox.relay.enabled=false", "spring.kafka.listener.auto-startup=false"})
 @Import(PostgresTestConfig.class)
 class PaymentEventRecordingTest {
 

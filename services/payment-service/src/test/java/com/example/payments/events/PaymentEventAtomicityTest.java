@@ -24,7 +24,7 @@ import static org.mockito.Mockito.doThrow;
  * Here the event cannot be written, and the payment must not exist either.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = "outbox.relay.enabled=false")
+        properties = {"outbox.relay.enabled=false", "spring.kafka.listener.auto-startup=false"})
 @Import(PostgresTestConfig.class)
 class PaymentEventAtomicityTest {
 

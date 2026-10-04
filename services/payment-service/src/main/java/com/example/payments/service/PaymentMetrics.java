@@ -39,6 +39,11 @@ public class PaymentMetrics {
         idempotency(operation, "in_progress");
     }
 
+    /** One command from the order service was handled; the outcome is the handler's. Counted after its transaction. */
+    public void commandHandled(String outcome) {
+        registry.counter("payments.commands", "outcome", outcome).increment();
+    }
+
     public void paymentTransitioned(PaymentStatus newStatus) {
         afterCommit(() -> registry.counter(TRANSITIONS, "status", newStatus.name()).increment());
     }
