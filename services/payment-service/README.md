@@ -165,6 +165,11 @@ Each operation uses operation-scoped idempotency keys and an atomic database flo
 4. Concurrent duplicates block on the unique index until the first transaction finishes. If it committed, they replay the persisted result; if it rolled back, one of them claims the key and executes.
 5. Later retries with the same key replay the persisted result, identical to the original response.
 6. If business logic fails, the transaction rolls back and the marker with it, so the key can be reused.
+7. **A key names one request.** The marker stores a SHA-256 fingerprint of what the key was first used for (merchant
+   reference, amount and currency for a create; the payment id for authorize and settle). The same key with a different
+   request is refused with HTTP 409 `IDEMPOTENCY_KEY_REUSED` and nothing is executed, instead of being answered with the
+   first request's result as if the new one had run. Keys recorded before fingerprints existed (null fingerprint) are
+   replayed without the check.
 
 This guarantees no duplicate business execution for the same `(operation, idempotency_key)` pair under concurrency. `PaymentConcurrencyTest` verifies it by sending 50 simultaneous requests with one key against a real PostgreSQL and asserting a single execution, identical responses and no server errors.
 
@@ -275,13 +280,17 @@ All API responses include standardized error envelopes with:
 | Code | Status | Scenario |
 |------|--------|----------|
 | `VALIDATION_ERROR` | 400 | Invalid input |
+| `MALFORMED_REQUEST` | 400 | Body missing or not valid JSON |
+| `INVALID_PARAMETER` | 400 | A path or query parameter has the wrong format (for example a payment id that is not a UUID) |
 | `MISSING_IDEMPOTENCY_KEY` | 400 | Missing header |
 | `PAYMENT_NOT_FOUND` | 404 | Payment not found |
+| `REQUEST_REJECTED` | 404, 405, 415 | The framework refused the request: unknown path, HTTP method not supported, media type not supported |
 | `IDEMPOTENCY_REQUEST_IN_PROGRESS` | 409 | Same key currently processing |
+| `IDEMPOTENCY_KEY_REUSED` | 409 | The key was already used for a different request |
 | `IDEMPOTENCY_KEY_CONFLICT` | 409 | Corrupted or inconsistent idempotency record |
 | `CONCURRENT_MODIFICATION` | 409 | Optimistic locking conflict |
 | `INVALID_PAYMENT_STATE` | 422 | State transition error |
-| `INTERNAL_SERVER_ERROR` | 500 | Server error |
+| `INTERNAL_SERVER_ERROR` | 500 | Server error; `details` is always empty, the cause is only in the service log |
 
 ## Database Schema
 
@@ -300,6 +309,7 @@ Migrations apply automatically via Flyway on startup.
 - `id` (BIGSERIAL) — Primary key
 - `operation` (VARCHAR 32) — Operation type
 - `idempotency_key` (VARCHAR 128) — Client key
+- `request_fingerprint` (VARCHAR 64, nullable) — SHA-256 of the request the key was first used for
 - `status` (VARCHAR 16) — PROCESSING | COMPLETED
 - `payment_id` (UUID FK, nullable while PROCESSING) — Associated payment
 - `updated_at` (TIMESTAMPTZ) — Last status update timestamp
@@ -327,10 +337,12 @@ Docker must be running: integration tests start a PostgreSQL 16 container with T
 | `PaymentEventRecordingTest` | Full HTTP, real PostgreSQL | One event per transition and none for replays, parallel duplicates or rejected requests; refuses to write outside a transaction |
 | `PaymentEventAtomicityTest` | Full HTTP, real PostgreSQL | When the event cannot be written, neither the payment nor its idempotency key is persisted |
 | `PaymentEventDeliveryTest` | Real PostgreSQL and a real Redpanda broker | Events reach Kafka keyed by payment id, in order, with headers, and are never re-sent once acknowledged |
+| `IdempotencyServiceTest` | Unit (Mockito) | Claim, replay, in-progress and failure paths, a key reused for a different request, metric outcomes |
+| `IdempotencyKeyReuseTest` | Full HTTP, real PostgreSQL | A retry replays; the same key with a different create, authorize or settle is refused with 409 and runs nothing; keys recorded without a fingerprint still replay |
+| `ApiErrorHandlingTest` | Full HTTP, real PostgreSQL | Malformed JSON, a bad payment id, a wrong verb or media type answer 4xx, not 500; 500s and lock conflicts reveal nothing of the cause |
+| `*RepositoryTest` | Persistence slice, real PostgreSQL | Mapping and the unique `(operation, key)` constraint |
 
 The relay, the repository and the outbox writer have their own tests in the [messaging library](../../libs/messaging/README.md).
-| `IdempotencyServiceTest` | Unit (Mockito) | Claim, replay, in-progress and failure paths, metric outcomes |
-| `*RepositoryTest` | Persistence slice, real PostgreSQL | Mapping and the unique `(operation, key)` constraint |
 
 ## Docker Deployment
 
