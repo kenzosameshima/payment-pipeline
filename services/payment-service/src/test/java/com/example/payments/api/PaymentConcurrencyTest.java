@@ -1,0 +1,165 @@
+package com.example.payments.api;
+
+import com.example.payments.support.PostgresTestConfig;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.client.TestRestTemplate;
+import org.springframework.context.annotation.Import;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.jdbc.core.JdbcTemplate;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * Fires real HTTP requests in parallel against a real PostgreSQL to verify the guarantees
+ * the README makes: one business execution per (operation, idempotency key), and no 5xx
+ * under contention.
+ */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@Import(PostgresTestConfig.class)
+class PaymentConcurrencyTest {
+
+    private static final int PARALLEL_REQUESTS = 50;
+
+    @Autowired
+    private TestRestTemplate http;
+
+    @Autowired
+    private JdbcTemplate jdbc;
+
+    @Test
+    void parallelCreateWithSameKeyExecutesOnceAndReplaysTheResult() throws Exception {
+        String key = "create-" + UUID.randomUUID();
+        String merchantReference = "ORDER-" + UUID.randomUUID();
+
+        List<ResponseEntity<Map>> responses = runInParallel(
+                () -> createPayment(key, merchantReference));
+
+        assertThat(responses).extracting(r -> r.getStatusCode().value())
+                .as("every duplicate gets the original result, none fails")
+                .containsOnly(201);
+        Set<Map> distinctBodies = responses.stream().map(ResponseEntity::getBody).collect(Collectors.toSet());
+        assertThat(distinctBodies)
+                .as("a replay returns exactly the response of the original request")
+                .hasSize(1);
+
+        assertThat(count("SELECT count(*) FROM payments WHERE merchant_reference = ?", merchantReference))
+                .as("business logic ran exactly once")
+                .isEqualTo(1);
+        assertThat(count("SELECT count(*) FROM idempotency_records WHERE idempotency_key = ? AND status = 'COMPLETED'", key))
+                .isEqualTo(1);
+    }
+
+    @Test
+    void parallelAuthorizeWithSameKeyTransitionsOnceAndReplaysTheResult() throws Exception {
+        String paymentId = createPayment("create-" + UUID.randomUUID(), "ORDER-" + UUID.randomUUID())
+                .getBody().get("paymentId").toString();
+        String key = "authorize-" + UUID.randomUUID();
+
+        List<ResponseEntity<Map>> responses = runInParallel(() -> authorize(paymentId, key));
+
+        assertThat(responses).extracting(r -> r.getStatusCode().value()).containsOnly(200);
+        assertThat(responses.stream().map(ResponseEntity::getBody).collect(Collectors.toSet()))
+                .as("all callers see the single authorization, byte for byte")
+                .hasSize(1);
+        assertThat(jdbc.queryForObject("SELECT status FROM payments WHERE id = ?::uuid", String.class, paymentId))
+                .isEqualTo("AUTHORIZED");
+    }
+
+    @Test
+    void parallelAuthorizeWithDifferentKeysLetsExactlyOneWin() throws Exception {
+        String paymentId = createPayment("create-" + UUID.randomUUID(), "ORDER-" + UUID.randomUUID())
+                .getBody().get("paymentId").toString();
+
+        List<ResponseEntity<Map>> responses = runInParallel(
+                () -> authorize(paymentId, "authorize-" + UUID.randomUUID()));
+
+        List<Integer> statuses = responses.stream().map(r -> r.getStatusCode().value()).toList();
+        assertThat(statuses).as("no server errors under contention")
+                .allMatch(s -> s == 200 || s == 409 || s == 422);
+        assertThat(statuses.stream().filter(s -> s == 200).count())
+                .as("exactly one caller performs the transition")
+                .isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT status FROM payments WHERE id = ?::uuid", String.class, paymentId))
+                .isEqualTo("AUTHORIZED");
+    }
+
+    @Test
+    void failedOperationDoesNotConsumeItsIdempotencyKey() {
+        String key = "authorize-missing-" + UUID.randomUUID();
+
+        ResponseEntity<Map> response = authorize(UUID.randomUUID().toString(), key);
+
+        assertThat(response.getStatusCode().value()).isEqualTo(404);
+        assertThat(count("SELECT count(*) FROM idempotency_records WHERE idempotency_key = ?", key))
+                .as("the PROCESSING marker is rolled back together with the failed operation")
+                .isZero();
+    }
+
+    private ResponseEntity<Map> createPayment(String idempotencyKey, String merchantReference) {
+        return post("/api/v1/payments", idempotencyKey, Map.of(
+                "merchantReference", merchantReference,
+                "amount", "125.50",
+                "currency", "USD"));
+    }
+
+    private ResponseEntity<Map> authorize(String paymentId, String idempotencyKey) {
+        return post("/api/v1/payments/" + paymentId + "/authorize", idempotencyKey,
+                Map.of("authorizationCode", "AUTH-001"));
+    }
+
+    private ResponseEntity<Map> post(String path, String idempotencyKey, Map<String, String> body) {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.set("Idempotency-Key", idempotencyKey);
+        return http.postForEntity(path, new HttpEntity<>(body, headers), Map.class);
+    }
+
+    private long count(String sql, Object... args) {
+        return jdbc.queryForObject(sql, Long.class, args);
+    }
+
+    /** Releases all callers at the same instant to maximise contention. */
+    private List<ResponseEntity<Map>> runInParallel(Callable<ResponseEntity<Map>> call) throws Exception {
+        ExecutorService pool = Executors.newFixedThreadPool(PARALLEL_REQUESTS);
+        try {
+            CountDownLatch ready = new CountDownLatch(PARALLEL_REQUESTS);
+            CountDownLatch go = new CountDownLatch(1);
+            List<Future<ResponseEntity<Map>>> futures = new ArrayList<>();
+            for (int i = 0; i < PARALLEL_REQUESTS; i++) {
+                futures.add(pool.submit(() -> {
+                    ready.countDown();
+                    go.await();
+                    return call.call();
+                }));
+            }
+            ready.await();
+            go.countDown();
+
+            List<ResponseEntity<Map>> responses = new ArrayList<>();
+            for (Future<ResponseEntity<Map>> future : futures) {
+                responses.add(future.get(60, TimeUnit.SECONDS));
+            }
+            return responses;
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+}

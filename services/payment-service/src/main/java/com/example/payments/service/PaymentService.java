@@ -70,7 +70,7 @@ public class PaymentService {
     }
 
     private Payment createPaymentInternal(CreatePaymentRequest request) {
-        OffsetDateTime now = OffsetDateTime.now();
+        OffsetDateTime now = Timestamps.now();
 
         Payment payment = new Payment();
         payment.setId(UUID.randomUUID());
@@ -92,7 +92,7 @@ public class PaymentService {
             throw new InvalidPaymentStateException("Only CREATED payments can be authorized");
         }
 
-        OffsetDateTime now = OffsetDateTime.now();
+        OffsetDateTime now = Timestamps.now();
         payment.setStatus(PaymentStatus.AUTHORIZED);
         payment.setAuthorizedAt(now);
         payment.setUpdatedAt(now);
@@ -108,7 +108,7 @@ public class PaymentService {
             throw new InvalidPaymentStateException("Only AUTHORIZED payments can be settled");
         }
 
-        OffsetDateTime now = OffsetDateTime.now();
+        OffsetDateTime now = Timestamps.now();
         payment.setStatus(PaymentStatus.SETTLED);
         payment.setSettledAt(now);
         payment.setUpdatedAt(now);

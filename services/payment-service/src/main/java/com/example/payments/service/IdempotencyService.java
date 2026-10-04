@@ -10,7 +10,6 @@ import com.example.payments.service.exception.IdempotencyConflictException;
 import com.example.payments.service.exception.IdempotencyRequestInProgressException;
 import com.example.payments.service.exception.PaymentNotFoundException;
 import jakarta.transaction.Transactional;
-import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 
 import java.time.OffsetDateTime;
@@ -33,24 +32,20 @@ public class IdempotencyService {
     public Payment execute(IdempotencyOperation operation,
                            String idempotencyKey,
                            Supplier<Payment> operationHandler) {
-        IdempotencyRecord processingRecord = tryCreateProcessingRecord(operation, idempotencyKey);
-        if (processingRecord == null) {
-            IdempotencyRecord existing = idempotencyRecordRepository
-                    .findByOperationAndIdempotencyKey(operation, idempotencyKey)
-                    .orElseThrow(() -> new IdempotencyConflictException(operation.name(), idempotencyKey));
-            return replayExisting(existing, operation, idempotencyKey);
+        boolean claimed = idempotencyRecordRepository.claimKey(operation, idempotencyKey, Timestamps.now()) == 1;
+        IdempotencyRecord record = idempotencyRecordRepository
+                .findByOperationAndIdempotencyKey(operation, idempotencyKey)
+                .orElseThrow(() -> new IdempotencyConflictException(operation.name(), idempotencyKey));
+
+        if (!claimed) {
+            return replayExisting(record, operation, idempotencyKey);
         }
 
-        try {
-            Payment payment = operationHandler.get();
-            completeRecord(processingRecord, payment.getId());
-            return payment;
-        } catch (RuntimeException ex) {
-            // If business logic fails, remove the in-progress marker so clients can retry safely.
-            idempotencyRecordRepository.delete(processingRecord);
-            idempotencyRecordRepository.flush();
-            throw ex;
-        }
+        // If the handler throws, the transaction rolls back and takes the PROCESSING marker with it,
+        // so the client can retry with the same key.
+        Payment payment = operationHandler.get();
+        completeRecord(record, payment.getId());
+        return payment;
     }
 
     private Payment replayExisting(IdempotencyRecord existing,
@@ -69,26 +64,10 @@ public class IdempotencyService {
                 .orElseThrow(() -> new PaymentNotFoundException(paymentId));
     }
 
-    private IdempotencyRecord tryCreateProcessingRecord(IdempotencyOperation operation, String idempotencyKey) {
-        OffsetDateTime now = OffsetDateTime.now();
-        IdempotencyRecord record = new IdempotencyRecord();
-        record.setOperation(operation);
-        record.setIdempotencyKey(idempotencyKey);
-        record.setStatus(IdempotencyRecordStatus.PROCESSING);
-        record.setCreatedAt(now);
-        record.setUpdatedAt(now);
-
-        try {
-            return idempotencyRecordRepository.saveAndFlush(record);
-        } catch (DataIntegrityViolationException ex) {
-            return null;
-        }
-    }
-
     private void completeRecord(IdempotencyRecord record, UUID paymentId) {
         record.setStatus(IdempotencyRecordStatus.COMPLETED);
         record.setPaymentId(paymentId);
-        record.setUpdatedAt(OffsetDateTime.now());
+        record.setUpdatedAt(Timestamps.now());
         idempotencyRecordRepository.saveAndFlush(record);
     }
 }

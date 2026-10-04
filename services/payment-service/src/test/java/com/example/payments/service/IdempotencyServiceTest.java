@@ -12,20 +12,20 @@ import com.example.payments.service.exception.PaymentNotFoundException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.dao.DataIntegrityViolationException;
 
 import java.time.OffsetDateTime;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.atLeastOnce;
-import static org.mockito.Mockito.times;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -48,142 +48,120 @@ class IdempotencyServiceTest {
     @Test
     void shouldReturnExistingPaymentForIdempotentReplay() {
         UUID paymentId = UUID.randomUUID();
-
-        IdempotencyRecord record = new IdempotencyRecord();
-        record.setOperation(IdempotencyOperation.CREATE_PAYMENT);
-        record.setIdempotencyKey("idem-1");
-                record.setStatus(IdempotencyRecordStatus.COMPLETED);
-        record.setPaymentId(paymentId);
-
+        IdempotencyRecord record = record(IdempotencyOperation.CREATE_PAYMENT, "idem-1",
+                IdempotencyRecordStatus.COMPLETED, paymentId);
         Payment existingPayment = new Payment();
         existingPayment.setId(paymentId);
 
-        when(idempotencyRecordRepository.saveAndFlush(any(IdempotencyRecord.class)))
-                .thenThrow(new DataIntegrityViolationException("duplicate key"));
-        when(idempotencyRecordRepository.findByOperationAndIdempotencyKey(IdempotencyOperation.CREATE_PAYMENT, "idem-1"))
-                .thenReturn(Optional.of(record));
+        keyAlreadyClaimed(IdempotencyOperation.CREATE_PAYMENT, "idem-1", record);
         when(paymentRepository.findById(paymentId)).thenReturn(Optional.of(existingPayment));
+        AtomicBoolean handlerRan = new AtomicBoolean(false);
 
-        Payment result = idempotencyService.execute(
-                IdempotencyOperation.CREATE_PAYMENT,
-                "idem-1",
-                Payment::new
-        );
+        Payment result = idempotencyService.execute(IdempotencyOperation.CREATE_PAYMENT, "idem-1", () -> {
+            handlerRan.set(true);
+            return new Payment();
+        });
 
         assertEquals(paymentId, result.getId());
-        verify(idempotencyRecordRepository, times(1))
-                .findByOperationAndIdempotencyKey(IdempotencyOperation.CREATE_PAYMENT, "idem-1");
+        assertFalse(handlerRan.get(), "a replay must not re-run the business logic");
     }
 
     @Test
     void shouldRejectReplayWhenRecordHasNoPaymentId() {
-        IdempotencyRecord record = new IdempotencyRecord();
-        record.setOperation(IdempotencyOperation.CREATE_PAYMENT);
-        record.setIdempotencyKey("idem-1");
-        record.setStatus(IdempotencyRecordStatus.COMPLETED);
-
-        when(idempotencyRecordRepository.saveAndFlush(any(IdempotencyRecord.class)))
-                .thenThrow(new DataIntegrityViolationException("duplicate key"));
-        when(idempotencyRecordRepository.findByOperationAndIdempotencyKey(IdempotencyOperation.CREATE_PAYMENT, "idem-1"))
-                .thenReturn(Optional.of(record));
+        IdempotencyRecord record = record(IdempotencyOperation.CREATE_PAYMENT, "idem-1",
+                IdempotencyRecordStatus.COMPLETED, null);
+        keyAlreadyClaimed(IdempotencyOperation.CREATE_PAYMENT, "idem-1", record);
 
         assertThrows(IdempotencyConflictException.class,
-                () -> idempotencyService.execute(
-                        IdempotencyOperation.CREATE_PAYMENT,
-                        "idem-1",
-                        Payment::new
-                ));
+                () -> idempotencyService.execute(IdempotencyOperation.CREATE_PAYMENT, "idem-1", Payment::new));
     }
 
     @Test
     void shouldThrowWhenReplayPaymentNotFound() {
         UUID paymentId = UUID.randomUUID();
-
-        IdempotencyRecord record = new IdempotencyRecord();
-        record.setOperation(IdempotencyOperation.AUTHORIZE_PAYMENT);
-        record.setIdempotencyKey("idem-auth");
-        record.setStatus(IdempotencyRecordStatus.COMPLETED);
-        record.setPaymentId(paymentId);
-
-        when(idempotencyRecordRepository.saveAndFlush(any(IdempotencyRecord.class)))
-                .thenThrow(new DataIntegrityViolationException("duplicate key"));
-        when(idempotencyRecordRepository.findByOperationAndIdempotencyKey(IdempotencyOperation.AUTHORIZE_PAYMENT, "idem-auth"))
-                .thenReturn(Optional.of(record));
+        IdempotencyRecord record = record(IdempotencyOperation.AUTHORIZE_PAYMENT, "idem-auth",
+                IdempotencyRecordStatus.COMPLETED, paymentId);
+        keyAlreadyClaimed(IdempotencyOperation.AUTHORIZE_PAYMENT, "idem-auth", record);
         when(paymentRepository.findById(paymentId)).thenReturn(Optional.empty());
 
         assertThrows(PaymentNotFoundException.class,
-                () -> idempotencyService.execute(
-                        IdempotencyOperation.AUTHORIZE_PAYMENT,
-                        "idem-auth",
-                        Payment::new
-                ));
+                () -> idempotencyService.execute(IdempotencyOperation.AUTHORIZE_PAYMENT, "idem-auth", Payment::new));
     }
 
     @Test
-    void shouldPersistNewIdempotencyRecordForFreshRequest() {
+    void shouldCompleteTheClaimedRecordForAFreshRequest() {
         UUID paymentId = UUID.randomUUID();
         Payment payment = new Payment();
         payment.setId(paymentId);
+        IdempotencyRecord marker = record(IdempotencyOperation.SETTLE_PAYMENT, "idem-settle",
+                IdempotencyRecordStatus.PROCESSING, null);
 
-        when(idempotencyRecordRepository.saveAndFlush(any(IdempotencyRecord.class)))
-                .thenAnswer(invocation -> invocation.getArgument(0))
-                .thenAnswer(invocation -> invocation.getArgument(0));
+        when(idempotencyRecordRepository.claimKey(eq(IdempotencyOperation.SETTLE_PAYMENT), eq("idem-settle"), any(OffsetDateTime.class)))
+                .thenReturn(1);
+        when(idempotencyRecordRepository.findByOperationAndIdempotencyKey(IdempotencyOperation.SETTLE_PAYMENT, "idem-settle"))
+                .thenReturn(Optional.of(marker));
 
-        Payment result = idempotencyService.execute(
-                IdempotencyOperation.SETTLE_PAYMENT,
-                "idem-settle",
-                () -> payment
-        );
+        Payment result = idempotencyService.execute(IdempotencyOperation.SETTLE_PAYMENT, "idem-settle", () -> payment);
 
         assertEquals(paymentId, result.getId());
-
-        ArgumentCaptor<IdempotencyRecord> captor = ArgumentCaptor.forClass(IdempotencyRecord.class);
-        verify(idempotencyRecordRepository, atLeastOnce()).saveAndFlush(captor.capture());
-        assertEquals(IdempotencyOperation.SETTLE_PAYMENT, captor.getValue().getOperation());
-        assertEquals("idem-settle", captor.getValue().getIdempotencyKey());
-        assertEquals(IdempotencyRecordStatus.COMPLETED, captor.getValue().getStatus());
-        assertEquals(paymentId, captor.getValue().getPaymentId());
+        verify(idempotencyRecordRepository).saveAndFlush(marker);
+        assertEquals(IdempotencyRecordStatus.COMPLETED, marker.getStatus());
+        assertEquals(paymentId, marker.getPaymentId());
     }
 
     @Test
     void shouldReturnConflictWhenRecordIsStillProcessing() {
-        UUID paymentId = UUID.randomUUID();
-        Payment payment = new Payment();
-        payment.setId(paymentId);
-
-        IdempotencyRecord existing = new IdempotencyRecord();
-        existing.setOperation(IdempotencyOperation.CREATE_PAYMENT);
-        existing.setIdempotencyKey("idem-c");
-        existing.setStatus(IdempotencyRecordStatus.PROCESSING);
-        existing.setCreatedAt(OffsetDateTime.now());
-
-        when(idempotencyRecordRepository.saveAndFlush(any(IdempotencyRecord.class)))
-                .thenThrow(new DataIntegrityViolationException("duplicate key"));
-        when(idempotencyRecordRepository.findByOperationAndIdempotencyKey(IdempotencyOperation.CREATE_PAYMENT, "idem-c"))
-                .thenReturn(Optional.of(existing));
+        IdempotencyRecord existing = record(IdempotencyOperation.CREATE_PAYMENT, "idem-c",
+                IdempotencyRecordStatus.PROCESSING, null);
+        keyAlreadyClaimed(IdempotencyOperation.CREATE_PAYMENT, "idem-c", existing);
 
         assertThrows(IdempotencyRequestInProgressException.class,
-                () -> idempotencyService.execute(
-                        IdempotencyOperation.CREATE_PAYMENT,
-                        "idem-c",
-                        () -> payment
-                ));
+                () -> idempotencyService.execute(IdempotencyOperation.CREATE_PAYMENT, "idem-c", Payment::new));
     }
 
     @Test
-    void shouldDeleteProcessingRecordWhenBusinessFails() {
-        when(idempotencyRecordRepository.saveAndFlush(any(IdempotencyRecord.class)))
-                .thenAnswer(invocation -> invocation.getArgument(0));
+    void shouldFailWhenKeyIsClaimedByOthersButTheRecordCannotBeRead() {
+        when(idempotencyRecordRepository.claimKey(eq(IdempotencyOperation.CREATE_PAYMENT), eq("idem-gone"), any(OffsetDateTime.class)))
+                .thenReturn(0);
+        when(idempotencyRecordRepository.findByOperationAndIdempotencyKey(IdempotencyOperation.CREATE_PAYMENT, "idem-gone"))
+                .thenReturn(Optional.empty());
+
+        assertThrows(IdempotencyConflictException.class,
+                () -> idempotencyService.execute(IdempotencyOperation.CREATE_PAYMENT, "idem-gone", Payment::new));
+    }
+
+    @Test
+    void shouldPropagateBusinessFailureWithoutCompletingTheRecord() {
+        IdempotencyRecord marker = record(IdempotencyOperation.CREATE_PAYMENT, "idem-fail",
+                IdempotencyRecordStatus.PROCESSING, null);
+        when(idempotencyRecordRepository.claimKey(eq(IdempotencyOperation.CREATE_PAYMENT), eq("idem-fail"), any(OffsetDateTime.class)))
+                .thenReturn(1);
+        when(idempotencyRecordRepository.findByOperationAndIdempotencyKey(IdempotencyOperation.CREATE_PAYMENT, "idem-fail"))
+                .thenReturn(Optional.of(marker));
 
         assertThrows(IllegalStateException.class,
-                () -> idempotencyService.execute(
-                        IdempotencyOperation.CREATE_PAYMENT,
-                        "idem-fail",
-                        () -> {
-                            throw new IllegalStateException("boom");
-                        }
-                ));
+                () -> idempotencyService.execute(IdempotencyOperation.CREATE_PAYMENT, "idem-fail", () -> {
+                    throw new IllegalStateException("boom");
+                }));
 
-        verify(idempotencyRecordRepository).flush();
+        // The surrounding transaction rolls back the marker; the service must not mark it completed.
+        verify(idempotencyRecordRepository, never()).saveAndFlush(any(IdempotencyRecord.class));
+        assertEquals(IdempotencyRecordStatus.PROCESSING, marker.getStatus());
+    }
+
+    private void keyAlreadyClaimed(IdempotencyOperation operation, String key, IdempotencyRecord record) {
+        when(idempotencyRecordRepository.claimKey(eq(operation), eq(key), any(OffsetDateTime.class))).thenReturn(0);
+        when(idempotencyRecordRepository.findByOperationAndIdempotencyKey(operation, key)).thenReturn(Optional.of(record));
+    }
+
+    private IdempotencyRecord record(IdempotencyOperation operation, String key,
+                                     IdempotencyRecordStatus status, UUID paymentId) {
+        IdempotencyRecord record = new IdempotencyRecord();
+        record.setOperation(operation);
+        record.setIdempotencyKey(key);
+        record.setStatus(status);
+        record.setPaymentId(paymentId);
+        record.setCreatedAt(OffsetDateTime.now());
+        return record;
     }
 }
