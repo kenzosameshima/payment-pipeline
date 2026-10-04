@@ -9,8 +9,9 @@ import java.util.Locale;
 /**
  * Consumer health, exposed at /actuator/prometheus.
  *
- * {@code ledger_events_total{outcome}}: applied, duplicate, already_settled, ignored, or
- * dead_lettered. A rising dead_lettered count needs a human; duplicate is expected and harmless.
+ * {@code ledger_events_total{outcome}}: applied, duplicate, already_settled or ignored. Failed attempts and
+ * dead letters are counted by the messaging library (messaging_consumer_*); a rising dead-letter count
+ * needs a human, while duplicate is expected and harmless.
  */
 @Component
 public class LedgerMetrics {
@@ -23,15 +24,6 @@ public class LedgerMetrics {
 
     void outcome(Outcome outcome) {
         count(outcome.name().toLowerCase(Locale.ROOT));
-    }
-
-    void deadLettered() {
-        count("dead_lettered");
-    }
-
-    /** One failed processing attempt (the first try and each retry count separately). */
-    void attemptFailed() {
-        registry.counter("ledger.event.attempt.failures").increment();
     }
 
     private void count(String outcome) {

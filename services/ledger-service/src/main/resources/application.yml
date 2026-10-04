@@ -27,7 +27,17 @@ spring:
 
 ledger:
   topic: payment.events
+
+# Retries, dead letters and the dedup record come from the messaging library.
+messaging:
+  consumer:
+    retry:
+      max-retries: 5
+      initial-interval: 500ms
+      multiplier: 2.0
+      max-interval: 10s
   dedup:
+    enabled: true
     retention: 7d
   retry:
     max-retries: 5

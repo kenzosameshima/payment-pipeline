@@ -1,6 +1,7 @@
 package com.example.ledger.ledger;
 
 import com.example.ledger.event.PaymentEvent;
+import com.example.messaging.consumer.ProcessedMessages;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -35,9 +36,11 @@ public class LedgerService {
     private static final Logger log = LoggerFactory.getLogger(LedgerService.class);
 
     private final LedgerRepository repository;
+    private final ProcessedMessages processedMessages;
 
-    public LedgerService(LedgerRepository repository) {
+    public LedgerService(LedgerRepository repository, ProcessedMessages processedMessages) {
         this.repository = repository;
+        this.processedMessages = processedMessages;
     }
 
     @Transactional
@@ -47,7 +50,7 @@ public class LedgerService {
         }
 
         OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.MICROS);
-        if (!repository.claimEvent(event.eventId(), now)) {
+        if (!processedMessages.claim(event.eventId())) {
             return Outcome.DUPLICATE;
         }
         if (!repository.insertEntry(event, now)) {

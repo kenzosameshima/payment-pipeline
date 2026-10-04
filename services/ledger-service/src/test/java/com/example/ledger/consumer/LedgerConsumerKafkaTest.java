@@ -40,10 +40,10 @@ import static org.mockito.Mockito.verify;
  * and database, so each uses its own payments, currency and message keys.
  */
 @SpringBootTest(properties = {
-        "ledger.retry.max-retries=3",
-        "ledger.retry.initial-interval=50ms",
-        "ledger.retry.max-interval=200ms",
-        "ledger.dedup.purge.enabled=false"
+        "messaging.consumer.retry.max-retries=3",
+        "messaging.consumer.retry.initial-interval=50ms",
+        "messaging.consumer.retry.max-interval=200ms",
+        "messaging.dedup.purge.enabled=false"
 })
 @Import({PostgresTestConfig.class, RedpandaTestConfig.class})
 class LedgerConsumerKafkaTest {
@@ -137,8 +137,8 @@ class LedgerConsumerKafkaTest {
     void aTransientFailureIsRetriedAndThenAppliedOnce() throws Exception {
         String currency = Events.randomCurrency();
         UUID paymentId = UUID.randomUUID();
-        double failuresBefore = meters.counter("ledger.event.attempt.failures").count();
-        double deadLetteredBefore = outcome("dead_lettered");
+        double failuresBefore = failedAttempts();
+        double deadLetteredBefore = deadLettered();
         doThrow(new TransientDataAccessResourceException("database blip"))
                 .doThrow(new TransientDataAccessResourceException("database blip"))
                 .doCallRealMethod()
@@ -147,9 +147,9 @@ class LedgerConsumerKafkaTest {
         send(paymentId.toString(), Events.settledJson(UUID.randomUUID(), paymentId, "33", currency));
 
         awaitBalance(currency, "33", 1);
-        assertThat(meters.counter("ledger.event.attempt.failures").count() - failuresBefore)
+        assertThat(failedAttempts() - failuresBefore)
                 .as("two failed attempts, then success").isEqualTo(2.0);
-        assertThat(outcome("dead_lettered") - deadLetteredBefore).isZero();
+        assertThat(deadLettered() - deadLetteredBefore).isZero();
     }
 
     @Test
@@ -157,7 +157,7 @@ class LedgerConsumerKafkaTest {
         String currency = Events.randomCurrency();
         UUID poisoned = UUID.randomUUID();
         UUID healthy = UUID.randomUUID();
-        double failuresBefore = meters.counter("ledger.event.attempt.failures").count();
+        double failuresBefore = failedAttempts();
         doThrow(new IllegalStateException("cannot apply this event"))
                 .when(ledgerTarget()).handle(argThat(event -> event != null && event.paymentId().equals(poisoned)));
 
@@ -172,7 +172,7 @@ class LedgerConsumerKafkaTest {
         assertThat(repository.balances().stream().filter(b -> b.currency().equals(currency)).findFirst())
                 .as("the dead-lettered settlement never reached the balance")
                 .get().extracting(Balance::total).satisfies(total -> assertThat(total).isEqualByComparingTo("7"));
-        assertThat(meters.counter("ledger.event.attempt.failures").count() - failuresBefore)
+        assertThat(failedAttempts() - failuresBefore)
                 .as("the first attempt plus three retries").isEqualTo(4.0);
 
         await().atMost(Duration.ofSeconds(30)).untilAsserted(() ->
@@ -192,6 +192,14 @@ class LedgerConsumerKafkaTest {
     private List<ConsumerRecord<String, String>> deadLettersFor(String key) {
         return KafkaTestSupport.read(redpanda.getBootstrapServers(), DEAD_LETTER_TOPIC,
                 record -> key.equals(record.key()), 1, Duration.ofSeconds(30), Duration.ofSeconds(2));
+    }
+
+    private double failedAttempts() {
+        return meters.counter("messaging.consumer.attempt.failures", "topic", TOPIC).count();
+    }
+
+    private double deadLettered() {
+        return meters.counter("messaging.consumer.dead.lettered", "topic", TOPIC).count();
     }
 
     private double outcome(String outcome) {

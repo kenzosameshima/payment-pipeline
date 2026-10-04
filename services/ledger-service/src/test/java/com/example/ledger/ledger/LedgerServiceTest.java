@@ -4,6 +4,7 @@ import com.example.ledger.event.PaymentEvent;
 import com.example.ledger.ledger.LedgerService.Outcome;
 import com.example.ledger.support.Events;
 import com.example.ledger.support.PostgresTestConfig;
+import com.example.messaging.consumer.ProcessedMessages;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -37,6 +38,9 @@ class LedgerServiceTest {
 
     @Autowired
     private LedgerRepository repository;
+
+    @Autowired
+    private ProcessedMessages processedMessages;
 
     @Autowired
     private JdbcTemplate jdbc;
@@ -154,7 +158,7 @@ class LedgerServiceTest {
         jdbc.update("INSERT INTO processed_events (event_id, processed_at) VALUES (?, ?)", old, now.minusDays(10));
         jdbc.update("INSERT INTO processed_events (event_id, processed_at) VALUES (?, ?)", recent, now.minusHours(1));
 
-        repository.purgeProcessedBefore(now.minusDays(7));
+        processedMessages.purgeBefore(now.minusDays(7));
 
         assertThat(processedCount(old)).isZero();
         assertThat(processedCount(recent)).isEqualTo(1);

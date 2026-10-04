@@ -32,7 +32,7 @@ import static org.awaitility.Awaitility.await;
  * crash before an offset commit, or an operator replaying a topic looks like. It has its own context,
  * and therefore its own broker and topic, because it re-reads everything on the topic.
  */
-@SpringBootTest(properties = "ledger.dedup.purge.enabled=false")
+@SpringBootTest(properties = "messaging.dedup.purge.enabled=false")
 @Import({PostgresTestConfig.class, RedpandaTestConfig.class})
 class LedgerReplayTest {
 
