@@ -9,11 +9,12 @@ import com.example.payments.repository.IdempotencyRecordRepository;
 import com.example.payments.repository.PaymentRepository;
 import com.example.payments.service.exception.InvalidPaymentStateException;
 import com.example.payments.service.exception.PaymentNotFoundException;
+import com.example.payments.support.PostgresTestConfig;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabase;
 import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
 import org.springframework.context.annotation.Import;
-import org.springframework.test.context.ActiveProfiles;
 
 import java.math.BigDecimal;
 import java.util.UUID;
@@ -23,8 +24,8 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @DataJpaTest
-@Import({PaymentService.class, IdempotencyService.class, PaymentMapper.class})
-@ActiveProfiles("test")
+@AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
+@Import({PostgresTestConfig.class, PaymentService.class, IdempotencyService.class, PaymentMapper.class})
 class PaymentServiceTest {
 
     @Autowired

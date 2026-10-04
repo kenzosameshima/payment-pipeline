@@ -24,5 +24,8 @@
 
     <properties>
         <java.version>21</java.version>
+        <!-- Spring Boot 3.3 manages 1.19.x, whose Docker client is rejected by Docker Engine 29+
+             (minimum API version raised to 1.44). 1.21.4 is the last 1.x release. -->
+        <testcontainers.version>1.21.4</testcontainers.version>
     </properties>
 </project>
