@@ -2,6 +2,9 @@
 
 Status: accepted
 
+Implementation: the shared [messaging library](../../libs/messaging/README.md), used by every service that publishes.
+The outbox row names its own topic, so one service can publish to several.
+
 ## Context
 
 When a payment changes state, other services must hear about it. That means two writes: the new

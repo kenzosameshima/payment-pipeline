@@ -25,6 +25,7 @@ If a step fails, earlier steps are compensated (stock released, payment voided).
 
 | Path | Purpose |
 |------|---------|
+| `libs/messaging` | Shared building blocks: transactional outbox, processed-message record for exactly-once effects, retries and dead letters (Spring Boot auto-configuration) |
 | `services/payment-service` | Payment creation, authorization and settlement with idempotent processing; publishes payment events through a transactional outbox (Spring Boot, PostgreSQL, Flyway, Kafka) |
 | `services/ledger-service` | Consumes payment events and keeps settled totals per currency, exactly once, with bounded retries and a dead-letter topic (Spring Boot, own PostgreSQL, Kafka) |
 | `docs/adr` | Architecture decision records |

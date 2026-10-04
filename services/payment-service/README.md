@@ -127,7 +127,7 @@ src/
 │   ├── java/com/example/payments/
 │   │   ├── api/              # REST controllers, DTOs, error handlers
 │   │   ├── service/          # Business logic, idempotency, mappers
-│   │   ├── outbox/           # Transactional outbox: writer, relay to Kafka, purge, metrics
+│   │   ├── events/           # Payment event types and the recording of events in the outbox
 │   │   ├── repository/       # JPA repositories
 │   │   ├── domain/           # Entities, enums
 │   │   └── config/           # Spring configuration
@@ -136,7 +136,7 @@ src/
 └── test/
     └── java/com/example/payments/
         ├── api/              # HTTP-level concurrency tests
-        ├── outbox/           # Outbox write path, relay, and Kafka end-to-end tests
+        ├── events/           # Event recording, atomicity and Kafka delivery tests
         ├── service/          # Unit and persistence tests for services
         └── repository/       # Integration tests for repositories
 ```
@@ -167,7 +167,9 @@ This guarantees no duplicate business execution for the same `(operation, idempo
 ## Events
 
 Every state change publishes an event to Kafka through a **transactional outbox** (design and
-trade-offs: [ADR 0001](../../docs/adr/0001-transactional-outbox.md)).
+trade-offs: [ADR 0001](../../docs/adr/0001-transactional-outbox.md)). The outbox itself, the relay and the
+metrics come from the shared [messaging library](../../libs/messaging/README.md); this service opts in with
+`outbox.enabled: true` and decides what its events are.
 
 | Event | Emitted when |
 |-------|--------------|
@@ -202,7 +204,7 @@ Guarantees:
 
 Operating it: `outbox_oldest_pending_age_seconds` is the metric to alert on. Also exposed:
 `outbox_events_pending`, `outbox_events_published_total` and `outbox_publish_failures_total`.
-Relay settings live under `outbox.*` in `application.yml`; `outbox.relay.enabled=false` turns the
+Relay settings live under `outbox.*` in `application.yml` (see the library's README); `outbox.relay.enabled=false` turns the
 relay off (events then accumulate in the table).
 
 ## Error Handling
@@ -263,11 +265,11 @@ Docker must be running: integration tests start a PostgreSQL 16 container with T
 |-------|-------|----------------|
 | `PaymentConcurrencyTest` | Full HTTP, real PostgreSQL | 50 parallel requests: same-key replay, state-machine races, failed operations release their key, metrics, probes |
 | `PaymentServiceTest` | Persistence slice, real PostgreSQL | Create, authorize, settle and error paths |
-| `OutboxRecordingTest` | Full HTTP, real PostgreSQL | One event per transition and none for replays, parallel duplicates or rejected requests; refuses to write outside a transaction |
-| `OutboxAtomicityTest` | Full HTTP, real PostgreSQL | When the event cannot be written, neither the payment nor its idempotency key is persisted |
-| `OutboxRelayKafkaTest` | Real PostgreSQL and a real Redpanda broker | Events reach Kafka keyed by payment id, in order, with headers, and are never re-sent once acknowledged |
-| `OutboxRelayTest` | Unit (Mockito) | Relay lock, ordering, stop-at-first-failure, batch size, metrics |
-| `OutboxEventRepositoryTest` | Persistence slice, real PostgreSQL | Oldest-first reads, retention purge, and the advisory lock being exclusive across transactions |
+| `PaymentEventRecordingTest` | Full HTTP, real PostgreSQL | One event per transition and none for replays, parallel duplicates or rejected requests; refuses to write outside a transaction |
+| `PaymentEventAtomicityTest` | Full HTTP, real PostgreSQL | When the event cannot be written, neither the payment nor its idempotency key is persisted |
+| `PaymentEventDeliveryTest` | Real PostgreSQL and a real Redpanda broker | Events reach Kafka keyed by payment id, in order, with headers, and are never re-sent once acknowledged |
+
+The relay, the repository and the outbox writer have their own tests in the [messaging library](../../libs/messaging/README.md).
 | `IdempotencyServiceTest` | Unit (Mockito) | Claim, replay, in-progress and failure paths, metric outcomes |
 | `*RepositoryTest` | Persistence slice, real PostgreSQL | Mapping and the unique `(operation, key)` constraint |
 

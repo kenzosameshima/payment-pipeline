@@ -57,14 +57,16 @@ payment id still rejects it.
   problem, retry topics (non-blocking retries) trade the ordering guarantee for throughput; the
   dedup does not change.
 - **The dead-letter topic needs an owner.** Nothing reads it. Alert on
-  `ledger_events_total{outcome="dead_lettered"}` and `ledger_event_attempt_failures_total`. After a
+  `messaging_consumer_dead_lettered_total` and `messaging_consumer_attempt_failures_total`. After a
   fix, republish the dead letter's body to the main topic: the event never reached the ledger, so the
   dedup lets it through exactly once.
 - **Exactly-once is an effect, not a delivery guarantee.** Kafka's own exactly-once semantics cover
   Kafka-to-Kafka pipelines; they cannot make a write to PostgreSQL and an offset commit atomic.
   Idempotent application is the practical way to get the same result here.
-- **Every consumer repeats this pattern.** It is small enough to copy for the order and inventory
-  services (milestone 4); if it keeps being copied, it becomes a shared library.
+- **Every consumer repeats this pattern.** It was extracted into the shared messaging library in
+  milestone 4, when the order, inventory and payment services needed it too (the rule of three). The
+  library keeps the pieces that are the same everywhere (the claim, the retries, the dead letters) and
+  leaves the business key guard and the effect to each service.
 
 ## How it is verified
 

@@ -35,10 +35,11 @@ curl http://localhost:8081/api/v1/ledger/balances
 
 | Metric | Meaning |
 |--------|---------|
-| `ledger_events_total{outcome}` | `applied`, `duplicate`, `already_settled`, `ignored`, `dead_lettered` |
-| `ledger_event_attempt_failures_total` | Failed processing attempts (the first try and each retry) |
+| `ledger_events_total{outcome}` | `applied`, `duplicate`, `already_settled`, `ignored` |
+| `messaging_consumer_attempt_failures_total{topic}` | Failed processing attempts (the first try and each retry), from the messaging library |
+| `messaging_consumer_dead_lettered_total{topic}` | Messages sent to the dead-letter topic, from the messaging library |
 
-Alert on `outcome="dead_lettered"`: a dead letter needs a person. `duplicate` is normal and harmless.
+Alert on `messaging_consumer_dead_lettered_total`: a dead letter needs a person. `duplicate` is normal and harmless.
 To reprocess a dead letter after fixing the cause, republish its body to `payment.events`.
 
 Endpoints: `/actuator/health/liveness`, `/actuator/health/readiness`, `/actuator/prometheus`.
@@ -48,10 +49,12 @@ Endpoints: `/actuator/health/liveness`, `/actuator/health/readiness`, `/actuator
 | Property | Default | Meaning |
 |----------|---------|---------|
 | `ledger.topic` | `payment.events` | Topic to consume; failures go to `<topic>.DLT` |
-| `ledger.retry.max-retries` | `5` | Retries after the first failed attempt |
-| `ledger.retry.initial-interval` / `multiplier` / `max-interval` | `500ms` / `2.0` / `10s` | Backoff schedule |
-| `ledger.dedup.retention` | `7d` | How long applied-event records are kept; keep above the topic's retention |
+| `messaging.consumer.retry.max-retries` | `5` | Retries after the first failed attempt |
+| `messaging.consumer.retry.initial-interval` / `multiplier` / `max-interval` | `500ms` / `2.0` / `10s` | Backoff schedule |
+| `messaging.dedup.enabled` / `retention` | `true` / `7d` | The processed-event record; keep the retention above the topic's retention |
 | `spring.kafka.consumer.group-id` | `ledger-service` | Consumer group (offsets are stored under it) |
+
+Retries, dead letters and the dedup record come from the shared [messaging library](../../libs/messaging/README.md).
 
 The service owns its database (`ledger`, port 5433 locally) and never reads the payment service's.
 
