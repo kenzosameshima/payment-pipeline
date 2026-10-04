@@ -1,6 +1,7 @@
 package com.example.ledger.ledger;
 
 import com.example.ledger.event.PaymentEvent;
+import com.example.messaging.MessagingTime;
 import com.example.messaging.consumer.ProcessedMessages;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -8,8 +9,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.OffsetDateTime;
-import java.time.ZoneOffset;
-import java.time.temporal.ChronoUnit;
 
 /**
  * Applies payment events to the ledger exactly once, however many times they are delivered.
@@ -49,7 +48,7 @@ public class LedgerService {
             return Outcome.IGNORED;
         }
 
-        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.MICROS);
+        OffsetDateTime now = MessagingTime.now();
         if (!processedMessages.claim(event.eventId())) {
             return Outcome.DUPLICATE;
         }
