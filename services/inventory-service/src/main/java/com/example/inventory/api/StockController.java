@@ -1,0 +1,54 @@
+package com.example.inventory.api;
+
+import com.example.inventory.stock.InventoryRepository;
+import com.example.inventory.stock.StockLevel;
+import com.example.messaging.MessagingTime;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
+import org.springframework.http.HttpStatus;
+import org.springframework.validation.annotation.Validated;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.util.List;
+
+/** Stock levels, and the restocking operation. Reservations are made by commands, not over HTTP. */
+@Validated
+@RestController
+@RequestMapping("/api/v1/stock")
+public class StockController {
+
+    public record SetStockRequest(@NotNull @Min(0) @Max(100_000_000) Integer available) {
+    }
+
+    private final InventoryRepository inventory;
+
+    public StockController(InventoryRepository inventory) {
+        this.inventory = inventory;
+    }
+
+    @GetMapping
+    public List<StockLevel> all() {
+        return inventory.allStock();
+    }
+
+    @GetMapping("/{sku}")
+    public StockLevel one(@PathVariable @Size(min = 1, max = 64) String sku) {
+        return inventory.findStock(sku)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "No stock record for " + sku));
+    }
+
+    /** Sets the free quantity of a SKU, creating it if needed. Stock reserved for orders is not touched. */
+    @PutMapping("/{sku}")
+    public StockLevel set(@PathVariable @Size(min = 1, max = 64) String sku, @Valid @RequestBody SetStockRequest request) {
+        return inventory.setAvailable(sku, request.available(), MessagingTime.now());
+    }
+}
