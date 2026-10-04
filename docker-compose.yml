@@ -49,6 +49,22 @@ services:
       timeout: 5s
       retries: 5
 
+  order-postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: orders
+      POSTGRES_USER: order_user
+      POSTGRES_PASSWORD: order_pass
+    ports:
+      - "5435:5432"
+    volumes:
+      - order_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U order_user -d orders"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
   # Kafka-compatible broker; single node, no JVM, light enough for a laptop.
   redpanda:
     image: docker.redpanda.com/redpandadata/redpanda:v24.2.7
@@ -151,7 +167,38 @@ services:
       start_period: 30s
     restart: unless-stopped
 
+  order-service:
+    build:
+      context: .
+      dockerfile: services/order-service/Dockerfile
+    ports:
+      - "8083:8083"
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://order-postgres:5432/orders
+      SPRING_DATASOURCE_USERNAME: order_user
+      SPRING_DATASOURCE_PASSWORD: order_pass
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: redpanda:9092
+      # Shorter than the 30 s default so a stuck step shows up quickly when trying things out locally.
+      SAGA_TIMEOUTS_PAYMENT: 20s
+      SAGA_TIMEOUTS_STOCK: 20s
+      SAGA_TIMEOUTS_SETTLEMENT: 20s
+      SAGA_TIMEOUTS_COMPENSATION: 20s
+    depends_on:
+      order-postgres:
+        condition: service_healthy
+      redpanda:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8083/actuator/health/readiness | grep -q UP"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    restart: unless-stopped
+
 volumes:
   postgres_data:
   ledger_postgres_data:
   inventory_postgres_data:
+  order_postgres_data:
+

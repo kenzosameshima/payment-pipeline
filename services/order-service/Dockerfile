@@ -1,0 +1,33 @@
+# Build context is the repository root (the service inherits the parent POM):
+#   docker build -f services/order-service/Dockerfile .
+
+# Build stage
+FROM maven:3.9.9-eclipse-temurin-21 AS builder
+
+WORKDIR /build
+# Maven needs the POM of every module the parent lists, even when only one is built.
+COPY pom.xml .
+COPY libs/messaging/pom.xml libs/messaging/pom.xml
+COPY services/payment-service/pom.xml services/payment-service/pom.xml
+COPY services/ledger-service/pom.xml services/ledger-service/pom.xml
+COPY services/inventory-service/pom.xml services/inventory-service/pom.xml
+COPY services/order-service/pom.xml services/order-service/pom.xml
+COPY libs/messaging/src libs/messaging/src
+COPY services/order-service/src services/order-service/src
+# The Maven repository is a BuildKit cache mount: dependencies download once, and a slow or failed
+# download does not start over on the next build.
+RUN --mount=type=cache,target=/root/.m2 mvn -B -q -pl services/order-service -am package -DskipTests
+
+# Runtime stage
+FROM eclipse-temurin:21-jre-alpine
+
+# Kafka's snappy and zstd codecs load glibc-linked native libraries, and Alpine uses musl. Without this,
+# a consumer fails with UnsatisfiedLinkError on the first compressed record it fetches.
+RUN apk add --no-cache libc6-compat libstdc++
+
+WORKDIR /app
+COPY --from=builder /build/services/order-service/target/order-service-*.jar app.jar
+
+EXPOSE 8083
+
+ENTRYPOINT ["java", "-jar", "app.jar"]
