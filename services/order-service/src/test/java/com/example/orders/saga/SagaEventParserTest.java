@@ -1,0 +1,95 @@
+package com.example.orders.saga;
+
+import com.example.orders.support.Events;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.Test;
+
+import java.util.Optional;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+class SagaEventParserTest {
+
+    private final SagaEventParser parser = new SagaEventParser(new ObjectMapper());
+
+    private final UUID eventId = UUID.randomUUID();
+    private final UUID orderId = UUID.randomUUID();
+    private final UUID paymentId = UUID.randomUUID();
+
+    @Test
+    void readsAPaymentEventAndTakesTheOrderIdFromTheMerchantReference() {
+        Optional<SagaEvent> event = parser.parse(Events.paymentEventJson(eventId, "PaymentAuthorized", orderId, paymentId, null));
+
+        assertThat(event).isPresent();
+        assertThat(event.get().eventId()).isEqualTo(eventId);
+        assertThat(event.get().type()).isEqualTo(SagaEventType.PAYMENT_AUTHORIZED);
+        assertThat(event.get().orderId()).isEqualTo(orderId);
+        assertThat(event.get().paymentId()).isEqualTo(paymentId);
+        assertThat(event.get().reason()).isNull();
+    }
+
+    @Test
+    void readsAnInventoryEventByItsOrderId() {
+        Optional<SagaEvent> event = parser.parse(Events.inventoryEventJson(eventId, "StockReservationFailed", orderId, "Insufficient stock: A (not stocked)"));
+
+        assertThat(event).isPresent();
+        assertThat(event.get().type()).isEqualTo(SagaEventType.STOCK_RESERVATION_FAILED);
+        assertThat(event.get().orderId()).isEqualTo(orderId);
+        assertThat(event.get().reason()).isEqualTo("Insufficient stock: A (not stocked)");
+    }
+
+    @Test
+    void readsTheReasonOfADecline() {
+        Optional<SagaEvent> event = parser.parse(Events.paymentEventJson(eventId, "PaymentDeclined", orderId, paymentId, "over the limit"));
+
+        assertThat(event.orElseThrow().reason()).isEqualTo("over the limit");
+    }
+
+    @Test
+    void recognisesEveryEventTheSagaActsOn() {
+        for (SagaEventType type : SagaEventType.values()) {
+            String json = Events.inventoryEventJson(UUID.randomUUID(), type.wireName(), orderId, null);
+
+            assertThat(parser.parse(json)).as(type.wireName()).isPresent();
+        }
+    }
+
+    @Test
+    void skipsEventsThatAreNotTheSagasBusiness() {
+        assertThat(parser.parse(Events.paymentEventJson(eventId, "PaymentCreated", orderId, paymentId, null))).isEmpty();
+        assertThat(parser.parse(Events.inventoryEventJson(eventId, "SomethingNew", orderId, null))).isEmpty();
+    }
+
+    @Test
+    void skipsAPaymentThatWasNotMadeForAnOrder() {
+        // Payments made over the payment service's HTTP API carry whatever merchant reference the caller chose.
+        String json = Events.paymentEventJson(eventId, "PaymentSettled", orderId, paymentId, null)
+                .replace(orderId.toString(), "ORDER-1001");
+
+        assertThat(parser.parse(json)).isEmpty();
+    }
+
+    @Test
+    void ignoresFieldsAddedByALaterVersionOfTheProducer() {
+        String json = Events.inventoryEventJson(eventId, "StockReserved", orderId, null).replace("}", ",\"warehouse\":\"north\"}");
+
+        assertThat(parser.parse(json)).isPresent();
+    }
+
+    @Test
+    void rejectsAMessageThatIsNotJsonOrIsEmpty() {
+        assertThatThrownBy(() -> parser.parse("this is not json")).isInstanceOf(MalformedEventException.class)
+                .hasMessageContaining("not a valid event");
+        assertThatThrownBy(() -> parser.parse(" ")).isInstanceOf(MalformedEventException.class);
+        assertThatThrownBy(() -> parser.parse(null)).isInstanceOf(MalformedEventException.class);
+    }
+
+    @Test
+    void rejectsAnEventTheSagaActsOnThatHasNoIdToDeduplicateOn() {
+        String json = "{\"eventType\":\"StockReserved\",\"orderId\":\"" + orderId + "\"}";
+
+        assertThatThrownBy(() -> parser.parse(json)).isInstanceOf(MalformedEventException.class).hasMessageContaining("no eventId");
+    }
+}

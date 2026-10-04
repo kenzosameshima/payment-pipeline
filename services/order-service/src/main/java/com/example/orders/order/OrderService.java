@@ -1,0 +1,116 @@
+package com.example.orders.order;
+
+import com.example.messaging.MessagingTime;
+import com.example.orders.api.CreateOrderRequest;
+import com.example.orders.api.OrderResponse;
+import com.example.orders.saga.SagaCommands;
+import com.example.orders.saga.SagaMetrics;
+import com.example.orders.saga.SagaProperties;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.OffsetDateTime;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.UUID;
+import java.util.stream.Collectors;
+
+/**
+ * Takes an order and starts its saga: the order, its items and the first command (AuthorizePayment) are written
+ * in one transaction, so an order exists if and only if its saga has been started.
+ */
+@Service
+public class OrderService {
+
+    /** orders.amount is NUMERIC(19,4), like the payment service's. */
+    private static final int AMOUNT_SCALE = 4;
+    private static final int MAX_QUANTITY = 1_000_000;
+
+    private final OrderRepository orders;
+    private final SagaCommands commands;
+    private final SagaProperties properties;
+    private final SagaMetrics metrics;
+
+    public OrderService(OrderRepository orders, SagaCommands commands, SagaProperties properties, SagaMetrics metrics) {
+        this.orders = orders;
+        this.commands = commands;
+        this.properties = properties;
+        this.metrics = metrics;
+    }
+
+    /**
+     * Places an order, once per idempotency key. The same key with the same request returns the existing order, so
+     * a client can retry a request whose response it lost; the same key with a different request is refused.
+     */
+    @Transactional
+    public OrderResponse place(CreateOrderRequest request, String idempotencyKey) {
+        List<OrderItem> items = merge(request.items());
+        BigDecimal amount = request.amount().setScale(AMOUNT_SCALE);
+        String fingerprint = fingerprint(request.currency(), amount, items);
+
+        OffsetDateTime now = MessagingTime.now();
+        Order order = Order.placed(UUID.randomUUID(), idempotencyKey, fingerprint, amount, request.currency(),
+                now, now.plus(properties.timeouts().payment()));
+
+        if (!orders.insert(order)) {
+            // The key is taken. The first request has committed (a concurrent one made this insert wait for it).
+            Order existing = orders.findByIdempotencyKey(idempotencyKey)
+                    .orElseThrow(() -> new IllegalStateException("Idempotency key " + idempotencyKey + " is taken but its order cannot be read"));
+            if (!existing.fingerprint().equals(fingerprint)) {
+                throw new IdempotencyKeyReusedException(idempotencyKey);
+            }
+            return OrderResponse.of(existing, orders.items(existing.id()));
+        }
+
+        orders.insertItems(order.id(), items);
+        commands.authorizePayment(order);
+        metrics.placed();
+        return OrderResponse.of(order, items);
+    }
+
+    @Transactional(readOnly = true)
+    public OrderResponse get(UUID id) {
+        Order order = orders.findById(id).orElseThrow(() -> new OrderNotFoundException(id));
+        return OrderResponse.of(order, orders.items(id));
+    }
+
+    @Transactional(readOnly = true)
+    public List<OrderResponse> listByStatus(OrderStatus status, int limit) {
+        List<Order> found = orders.findByStatus(status, limit);
+        Map<UUID, List<OrderItem>> items = orders.itemsOf(found.stream().map(Order::id).toList());
+        return found.stream()
+                .map(order -> OrderResponse.of(order, items.getOrDefault(order.id(), List.of())))
+                .toList();
+    }
+
+    /** One line per SKU, sorted: the lines of a repeated SKU are added up, so what is stored is what is sent to inventory. */
+    private static List<OrderItem> merge(List<CreateOrderRequest.ItemRequest> lines) {
+        Map<String, Integer> quantityBySku = new TreeMap<>();
+        for (CreateOrderRequest.ItemRequest line : lines) {
+            quantityBySku.merge(line.sku(), line.quantity(), Integer::sum);
+        }
+        quantityBySku.forEach((sku, quantity) -> {
+            if (quantity > MAX_QUANTITY) {
+                throw new InvalidOrderException("The lines for " + sku + " add up to " + quantity + "; at most " + MAX_QUANTITY + " per sku");
+            }
+        });
+        return quantityBySku.entrySet().stream().map(entry -> new OrderItem(entry.getKey(), entry.getValue())).toList();
+    }
+
+    /** Identifies the request, so a reused idempotency key with a different request can be told from a retry. */
+    private static String fingerprint(String currency, BigDecimal amount, List<OrderItem> items) {
+        String canonical = currency + "|" + amount.toPlainString() + "|"
+                + items.stream().map(item -> item.sku() + ":" + item.quantity()).collect(Collectors.joining(","));
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(canonical.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException ex) {
+            throw new IllegalStateException("SHA-256 is not available", ex);
+        }
+    }
+}

@@ -1,0 +1,87 @@
+spring:
+  datasource:
+    # The order service owns its own database; see order-postgres in docker-compose.yml.
+    url: jdbc:postgresql://localhost:5435/orders
+    username: order_user
+    password: order_pass
+    driver-class-name: org.postgresql.Driver
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+  kafka:
+    # Host-side address of the Redpanda container started by docker compose.
+    bootstrap-servers: localhost:19092
+    consumer:
+      group-id: order-service
+      # A new consumer group starts from the beginning of the topic: no event is skipped.
+      auto-offset-reset: earliest
+      # Offsets are committed by the listener container after each record is handled.
+      enable-auto-commit: false
+    listener:
+      ack-mode: record
+    producer:
+      # Every in-sync replica must acknowledge, and the idempotent producer removes duplicates
+      # caused by its own internal retries.
+      acks: all
+      properties:
+        enable.idempotence: true
+        # The relay holds a database transaction while it calls the broker, so every wait is bounded.
+        # outbox.send-timeout must stay above delivery.timeout.ms.
+        max.block.ms: 5000
+        request.timeout.ms: 5000
+        delivery.timeout.ms: 10000
+
+saga:
+  topics:
+    payment-events: payment.events
+    inventory-events: inventory.events
+  # How long each step may take to be answered before the saga acts (cancels, or retries the settlement).
+  timeouts:
+    payment: 30s
+    stock: 30s
+    settlement: 30s
+    compensation: 30s
+  # Re-sends of a settlement, or of the undoing steps, before the order goes to NEEDS_ATTENTION.
+  max-retries: 3
+  timeout-batch-size: 50
+  timeout-scan:
+    enabled: true
+    interval: 2s
+
+# The saga sends commands (outbox) and applies each event exactly once (dedup record); both come from the
+# messaging library.
+outbox:
+  enabled: true
+  batch-size: 100
+  send-timeout: 15s
+  retention: 24h
+  relay:
+    enabled: true
+    poll-interval: 500ms
+
+messaging:
+  dedup:
+    enabled: true
+    retention: 7d
+  consumer:
+    retry:
+      max-retries: 5
+      initial-interval: 500ms
+      multiplier: 2.0
+      max-interval: 10s
+
+server:
+  port: 8083
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+  metrics:
+    tags:
+      application: order-service

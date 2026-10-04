@@ -1,0 +1,132 @@
+# Order Service
+
+Takes orders and drives each one through payment and stock as a **saga**: authorize the payment, reserve the
+stock, settle the payment. When a step fails or never answers, the steps already taken are undone. It owns its
+database (`orders`, port 5435 locally). The saga's design and trade-offs are in
+[ADR 0003](../../docs/adr/0003-order-saga.md); the outbox, the dedup record, retries and dead letters come from the
+shared [messaging library](../../libs/messaging/README.md).
+
+## Placing an order
+
+```bash
+curl -i -X POST localhost:8083/api/v1/orders \
+  -H 'Content-Type: application/json' -H 'Idempotency-Key: order-2026-10-04-001' \
+  -d '{"items":[{"sku":"WIDGET-1","quantity":2},{"sku":"GADGET-9","quantity":1}],"amount":"125.50","currency":"USD"}'
+# HTTP/1.1 202   Location: /api/v1/orders/7b1c6e2a-...
+# {"id":"7b1c6e2a-...","status":"AWAITING_PAYMENT","amount":125.5000,"currency":"USD",
+#  "items":[{"sku":"GADGET-9","quantity":1},{"sku":"WIDGET-1","quantity":2}],"paymentId":null,"failureReason":null,...}
+
+curl localhost:8083/api/v1/orders/7b1c6e2a-...       # poll until it is no longer AWAITING_* or CANCELLING
+curl 'localhost:8083/api/v1/orders?status=NEEDS_ATTENTION'   # what needs a person
+```
+
+- **`202 Accepted`.** The order and its first command are committed together, so an order is never half created, but
+  it is not confirmed yet: poll `GET /api/v1/orders/{id}` for its status.
+- **Idempotent.** The same `Idempotency-Key` with the same request returns the same order and starts one saga,
+  even when 30 requests race. The answer is the order as it is now, so a client that lost a response and retries
+  sees the latest status, not the one the first response had. The same key with a different request is refused
+  (`409`). Lines of a repeated SKU are added up, so the order of lines does not matter.
+- **Validated.** The amount takes at most 15 integer digits and 4 decimals (what the payment service stores), a
+  currency is 3 uppercase letters, an order has 1 to 100 lines with quantities 1 to 1,000,000.
+
+## What an order goes through
+
+```
+AWAITING_PAYMENT --PaymentAuthorized--> AWAITING_STOCK --StockReserved--> AWAITING_SETTLEMENT --PaymentSettled--> CONFIRMED
+     |                                       |                                  |
+     +--PaymentDeclined--> REJECTED          +--StockReservationFailed--+       +--PaymentSettlementRejected--+
+     +--timeout-----------------+            +--timeout-----------------+                                   |
+                                v                                        v                                   v
+                         CANCELLING (void payment)        CANCELLING (void payment, release stock)   CANCELLING (both)
+                                | PaymentVoided / StockReleased, each clearing its pending flag
+                                v
+                            CANCELLED
+```
+
+| Status | Meaning |
+|--------|---------|
+| `AWAITING_PAYMENT` / `AWAITING_STOCK` / `AWAITING_SETTLEMENT` | Waiting for that step's answer; a deadline is running |
+| `CANCELLING` | A step failed or timed out and the earlier ones are being undone |
+| `CONFIRMED` | Paid and stocked |
+| `CANCELLED` | Undone after a failure; `failureReason` says why |
+| `REJECTED` | The payment was declined; nothing to undo; `failureReason` is the decline reason |
+| `NEEDS_ATTENTION` | Automation has given up; `failureReason` says what a person must do |
+
+### When things go wrong
+
+- **A step answers with a failure.** A decline rejects the order. A stock shortage voids the payment's
+  authorization. A rejected settlement releases the stock and voids the payment.
+- **A participant never answers.** After its timeout (`saga.timeouts.*`, 30 s by default) an unanswered
+  authorization or reservation is cancelled, with the undoing steps for whatever might have happened. An
+  unanswered undoing step is sent again, up to `saga.max-retries` times, then the order needs a person.
+- **Settlement is never undone.** It is the point of no return: money moves. If it is not answered, it is asked
+  again, and after the retries the order goes to `NEEDS_ATTENTION`, because the settlement may have happened and
+  the answer been lost. A confirmation that arrives late still resolves the order to `CONFIRMED`; late
+  confirmations of an undoing step resolve a stuck cancellation the same way.
+- **A payment that cannot be voided** (it is already settled) sends the order to `NEEDS_ATTENTION`: only a refund
+  can fix that.
+- **Late or repeated answers.** An answer that does not fit the order's state (a reservation confirmed after the
+  order was cancelled) is ignored; the release sent after it undoes the reservation. A redelivered event does
+  nothing.
+
+## Guarantees
+
+- **Exactly once.** Each event is claimed by its id in the transaction that applies it, so a redelivery does
+  nothing and 20 concurrent deliveries apply it once.
+- **One thing at a time per order.** The order's row is locked while an event or a timeout is applied. Two
+  contradictory answers racing for one order cannot both win (removing the lock makes that test fail at once), and
+  neither can an answer and a timeout.
+- **Commands are sent if and only if the state change that decided them committed.** They go through the
+  transactional outbox, keyed by order id, so a participant applies the commands of one order in the order they
+  were sent: an undo never overtakes the step it undoes.
+- **Timeouts are shared work.** The scan locks with `SKIP LOCKED`, so several instances split the overdue orders
+  and none is handled twice (30 overdue orders and 4 simultaneous scans: each handled once).
+
+## Messages
+
+Commands, on `payment.commands` and `inventory.commands`, keyed by `orderId` (see the
+[payment](../payment-service/README.md#commands) and [inventory](../inventory-service/README.md#commands)
+READMEs for their contracts): `AuthorizePayment`, `SettlePayment`, `VoidPayment`, `ReserveStock`, `ReleaseStock`.
+Every retry is a new command with a new id.
+
+Events consumed, from `payment.events` and `inventory.events`: `PaymentAuthorized`, `PaymentDeclined`,
+`PaymentSettled`, `PaymentSettlementRejected`, `PaymentVoided`, `PaymentVoidRejected`, `StockReserved`,
+`StockReservationFailed`, `StockReleased`. The order id is the event's `orderId` (inventory) or the payment's
+merchant reference (payment). Anything else on those topics is skipped, including payments made over the payment
+service's HTTP API for no order. A message that cannot be read goes to `<topic>.DLT`, whose headers say which
+consumer group sent it.
+
+## Operating it
+
+| Metric | Meaning |
+|--------|---------|
+| `orders_by_status{status}` | Orders now in each status. **Alert on `NEEDS_ATTENTION` > 0.** Orders piling up in an `AWAITING_*` status mean a participant is slow or down |
+| `orders_placed_total` | Orders accepted |
+| `orders_saga_transitions_total{to}` | Transitions, counted after commit |
+| `orders_saga_timeouts_total{status}` | Waits that ran past their deadline |
+| `orders_saga_events_total{outcome}` | `applied`, `duplicate`, `ignored_stale`, `ignored_unknown_order`, `not_for_saga` |
+
+From the library: `outbox_oldest_pending_age_seconds` (alert on this one) and `messaging_consumer_*`.
+
+| Setting | Default | Meaning |
+|---------|---------|---------|
+| `saga.timeouts.payment` / `stock` / `settlement` / `compensation` | `30s` each | How long each wait lasts before the saga acts |
+| `saga.max-retries` | `3` | Re-sends of a settlement or of the undoing steps before `NEEDS_ATTENTION` |
+| `saga.timeout-scan.interval` | `2s` | How often overdue orders are looked for |
+
+Endpoints: `/actuator/health/liveness`, `/actuator/health/readiness`, `/actuator/prometheus`.
+
+## Running and testing
+
+```bash
+docker compose up --build        # the whole stack; the order service is on :8083
+./mvnw -pl services/order-service test      # needs Docker
+```
+
+| Suite | What it proves |
+|-------|----------------|
+| `SagaEventParserTest` | Which messages are the saga's, which are skipped (not an order's, an unknown type), which are malformed |
+| `OrderSagaTest` | Real PostgreSQL: the happy path and every failure path, redelivery, stale and unknown-order events, 20 concurrent deliveries, **two contradictory answers racing (exactly one wins)**, and a failure while sending a command leaving the order where it was |
+| `OrderSagaTimeoutTest` | Every wait running out: cancel or retry, only unconfirmed steps resent, the settlement retried and never undone, `NEEDS_ATTENTION`, late confirmations healing the order, finished orders never timed out, **4 simultaneous scans handle 30 overdue orders once each** |
+| `OrderApiTest` | Real PostgreSQL over HTTP: 202 and the saga's first command, a replay identical to the original while the order has not moved (the saga is off in this suite), 30 concurrent requests with one key, reuse of a key, validation, reading and listing, metrics |
+| `OrderSagaKafkaTest` | Real PostgreSQL and Redpanda, with the payment and inventory services played by a scripted simulator: confirmed, declined, short stock, rejected settlement, participants that never answer, a cancellation retried until confirmed, an unconfirmed settlement healed by a late answer, every event delivered twice, non-order and malformed events |
