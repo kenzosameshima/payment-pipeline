@@ -228,13 +228,16 @@ Every command carries a `commandId`; the payment it concerns is found by its mer
 | Command | Does | If it cannot |
 |---------|------|--------------|
 | `AuthorizePayment` (`orderId`, `amount`, `currency`) | Creates the payment and authorizes it, or declines it if the amount exceeds `payments.authorization-limit` (default 10000.00) | A payment for the order already exists: nothing changes |
-| `SettlePayment` (`orderId`) | Settles an `AUTHORIZED` payment | Already `SETTLED`: nothing changes. Any other state: `PaymentSettlementRejected` |
-| `VoidPayment` (`orderId`) | Voids a `CREATED` or `AUTHORIZED` payment | Already `VOIDED` or `DECLINED`: nothing changes. `SETTLED`: `PaymentVoidRejected` |
+| `SettlePayment` (`orderId`) | Settles an `AUTHORIZED` payment | Already `SETTLED`: nothing changes, and `PaymentSettled` is sent again. Any other state: `PaymentSettlementRejected` |
+| `VoidPayment` (`orderId`) | Voids a `CREATED` or `AUTHORIZED` payment | Already `VOIDED` or `DECLINED`: nothing changes, and `PaymentVoided` is sent again (with a `reason` for a declined payment). `SETTLED`: `PaymentVoidRejected` |
 
 - **Exactly-once effect.** The command id is claimed in the transaction that applies it, so a redelivered command does
   nothing, 20 concurrent deliveries apply it once, and a failure after the claim releases it for the retry.
-- **Idempotent by state as well.** A command for a state the payment is already in changes nothing and publishes
-  nothing: the event for the first application is already on its way, so the sender hears the outcome.
+- **Idempotent by state, and retried commands always answer.** A command for a state the payment is already in
+  changes nothing. A settle or void, which the sender retries when it has not heard back, is acknowledged again, so a
+  sender that missed the first answer (or got it in a state that no longer wanted it) converges instead of waiting for
+  ever. The extra acknowledgement is harmless: a sender ignores an answer it no longer needs. Authorizing is not
+  retried, so a repeated authorization for an order is simply ignored.
 - **The sender hears every outcome.** When a command cannot be applied, the state stays as it is and a rejection
   event says why, otherwise the saga would wait for ever. A command for an order with no payment is logged and counted
   (`payments_commands_total{outcome="PAYMENT_NOT_FOUND"}`); commands of one order are applied in order, so it means the sender is wrong.

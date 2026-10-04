@@ -159,14 +159,16 @@ class PaymentCommandHandlerTest {
     }
 
     @Test
-    void settlingAnAlreadySettledPaymentChangesNothingAndPublishesNothing() {
+    void settlingAnAlreadySettledPaymentChangesNothingButAcknowledgesAgain() {
         UUID orderId = authorized();
         handler.handle(Commands.settle(orderId));
 
         Outcome outcome = handler.handle(Commands.settle(orderId));
 
         assertThat(outcome).isEqualTo(Outcome.ALREADY_DONE);
-        assertThat(eventTypes(orderId)).as("the first settlement's event is already on its way").hasSize(3);
+        assertThat(paymentOf(orderId).get("status")).isEqualTo("SETTLED");
+        assertThat(eventTypes(orderId)).as("a sender that retried hears the outcome again")
+                .containsExactly("PaymentCreated", "PaymentAuthorized", "PaymentSettled", "PaymentSettled");
     }
 
     @Test
@@ -206,7 +208,7 @@ class PaymentCommandHandlerTest {
     }
 
     @Test
-    void voidingAnAlreadyVoidedOrDeclinedPaymentChangesNothing() {
+    void voidingAnAlreadyVoidedOrDeclinedPaymentChangesNothingButAcknowledgesAgain() {
         UUID voided = authorized();
         handler.handle(Commands.voidPayment(voided));
         UUID declined = UUID.randomUUID();
@@ -214,8 +216,13 @@ class PaymentCommandHandlerTest {
 
         assertThat(handler.handle(Commands.voidPayment(voided))).isEqualTo(Outcome.ALREADY_DONE);
         assertThat(handler.handle(Commands.voidPayment(declined))).isEqualTo(Outcome.ALREADY_DONE);
-        assertThat(eventTypes(voided)).hasSize(3);
-        assertThat(eventTypes(declined)).hasSize(2);
+
+        assertThat(paymentOf(voided).get("status")).isEqualTo("VOIDED");
+        assertThat(eventTypes(voided)).containsExactly("PaymentCreated", "PaymentAuthorized", "PaymentVoided", "PaymentVoided");
+        assertThat(paymentOf(declined).get("status")).as("a declined payment stays declined").isEqualTo("DECLINED");
+        assertThat(eventTypes(declined)).containsExactly("PaymentCreated", "PaymentDeclined", "PaymentVoided");
+        assertThat(JsonPath.<String>read(lastEvent(declined), "$.reason")).contains("Nothing to void");
+        assertThat(JsonPath.<String>read(lastEvent(declined), "$.status")).isEqualTo("DECLINED");
     }
 
     @Test

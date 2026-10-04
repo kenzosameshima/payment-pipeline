@@ -21,11 +21,13 @@ import java.util.Optional;
  * fails after the claim, it rolls back with the rest, so a retry can still apply the command; if it succeeds, a
  * duplicate finds the claim and does nothing.
  *
- * Commands are also idempotent by state: a settle for a payment that is already SETTLED, or a void for one that
- * is already VOIDED, changes nothing and publishes nothing. The event for the first application is already on
- * its way (the outbox is reliable), so the sender hears the outcome without a second event. When a command cannot
- * be applied because of the payment's state, the state stays as it is and a rejection event says why: the
- * sender must hear about every outcome, or its saga would wait for ever.
+ * Commands are also idempotent by state, and the ones a sender retries (settle and void) always answer: a settle
+ * for a payment that is already SETTLED, or a void for one that is already VOIDED or DECLINED, changes nothing and
+ * acknowledges again. A sender retries when it has not heard back, and it may not have heard because the first
+ * answer was late or reached it in a state that no longer wanted it; answering again lets it converge instead of
+ * waiting for ever. The extra acknowledgement is harmless: a sender ignores an answer it no longer needs.
+ * When a command cannot be applied because of the payment's state, the state stays as it is and a rejection event
+ * says why. Authorizing is not retried by the sender, so a repeated authorization is simply ignored.
  */
 @Service
 public class PaymentCommandHandler {
@@ -37,7 +39,7 @@ public class PaymentCommandHandler {
         VOIDED,
         /** The command could not be applied to the payment's state; a rejection event was published. */
         REJECTED,
-        /** The payment is already in the state the command asks for; nothing changed. */
+        /** The payment is already in the state the command asks for; nothing changed. A settle or void is acknowledged again. */
         ALREADY_DONE,
         /** This exact command was applied before; nothing changed. */
         DUPLICATE,
@@ -104,7 +106,7 @@ public class PaymentCommandHandler {
                 lifecycle.settle(payment);
                 yield Outcome.SETTLED;
             }
-            case SETTLED -> Outcome.ALREADY_DONE;
+            case SETTLED -> acknowledge(PaymentEventType.PAYMENT_SETTLED, payment, null);
             default -> reject(PaymentEventType.PAYMENT_SETTLEMENT_REJECTED, payment,
                     "The payment is " + payment.getStatus() + "; only AUTHORIZED payments can be settled");
         };
@@ -121,10 +123,17 @@ public class PaymentCommandHandler {
                 lifecycle.voidPayment(payment);
                 yield Outcome.VOIDED;
             }
-            case VOIDED, DECLINED -> Outcome.ALREADY_DONE;
+            case VOIDED -> acknowledge(PaymentEventType.PAYMENT_VOIDED, payment, null);
+            case DECLINED -> acknowledge(PaymentEventType.PAYMENT_VOIDED, payment, "Nothing to void: the payment was declined");
             case SETTLED -> reject(PaymentEventType.PAYMENT_VOID_REJECTED, payment,
                     "The payment is already SETTLED and cannot be voided");
         };
+    }
+
+    /** The payment is already as the command wants it: change nothing, but say so again. */
+    private Outcome acknowledge(PaymentEventType type, Payment payment, String reason) {
+        events.record(type, payment, reason);
+        return Outcome.ALREADY_DONE;
     }
 
     private Outcome reject(PaymentEventType type, Payment payment, String reason) {
