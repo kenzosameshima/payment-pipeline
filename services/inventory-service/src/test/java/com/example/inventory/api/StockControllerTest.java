@@ -72,6 +72,18 @@ class StockControllerTest {
     }
 
     @Test
+    void answersBadRequestNotServerErrorForASkuLongerThanTheLimit() {
+        String tooLong = "S".repeat(65);
+
+        ResponseEntity<String> read = http.getForEntity("/api/v1/stock/" + tooLong, String.class);
+        ResponseEntity<String> write = http.exchange("/api/v1/stock/" + tooLong, HttpMethod.PUT,
+                new HttpEntity<>(Map.of("available", 1)), String.class);
+
+        assertThat(read.getStatusCode().value()).isEqualTo(400);
+        assertThat(write.getStatusCode().value()).isEqualTo(400);
+    }
+
+    @Test
     void refusesANegativeOrMissingQuantity() {
         String sku = sku("BAD");
 

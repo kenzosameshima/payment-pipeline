@@ -9,7 +9,6 @@ import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 import org.springframework.http.HttpStatus;
-import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PutMapping;
@@ -21,7 +20,8 @@ import org.springframework.web.server.ResponseStatusException;
 import java.util.List;
 
 /** Stock levels, and the restocking operation. Reservations are made by commands, not over HTTP. */
-@Validated
+// No class-level @Validated: Spring MVC validates the constraints on controller parameters itself and answers 400.
+// With @Validated the check moves to an AOP proxy that throws ConstraintViolationException, which becomes a 500.
 @RestController
 @RequestMapping("/api/v1/stock")
 public class StockController {
