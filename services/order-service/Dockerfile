@@ -28,6 +28,10 @@ RUN apk add --no-cache libc6-compat libstdc++
 WORKDIR /app
 COPY --from=builder /build/services/order-service/target/order-service-*.jar app.jar
 
+# Run as an unprivileged user, so a flaw in the service does not hand an attacker root in the container.
+RUN addgroup -S app && adduser -S -G app app
+USER app
+
 EXPOSE 8083
 
 ENTRYPOINT ["java", "-jar", "app.jar"]
