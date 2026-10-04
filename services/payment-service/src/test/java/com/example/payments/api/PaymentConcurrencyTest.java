@@ -1,8 +1,10 @@
 package com.example.payments.api;
 
 import com.example.payments.support.PostgresTestConfig;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.actuate.observability.AutoConfigureObservability;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.context.annotation.Import;
@@ -33,6 +35,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * under contention.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@AutoConfigureObservability
 @Import(PostgresTestConfig.class)
 class PaymentConcurrencyTest {
 
@@ -44,13 +47,23 @@ class PaymentConcurrencyTest {
     @Autowired
     private JdbcTemplate jdbc;
 
+    @Autowired
+    private MeterRegistry meters;
+
     @Test
     void parallelCreateWithSameKeyExecutesOnceAndReplaysTheResult() throws Exception {
         String key = "create-" + UUID.randomUUID();
         String merchantReference = "ORDER-" + UUID.randomUUID();
+        double executedBefore = outcome("CREATE_PAYMENT", "executed");
+        double replayedBefore = outcome("CREATE_PAYMENT", "replayed");
 
         List<ResponseEntity<Map>> responses = runInParallel(
                 () -> createPayment(key, merchantReference));
+
+        assertThat(outcome("CREATE_PAYMENT", "executed") - executedBefore)
+                .as("metrics: one execution").isEqualTo(1.0);
+        assertThat(outcome("CREATE_PAYMENT", "replayed") - replayedBefore)
+                .as("metrics: every other request is a replay").isEqualTo(PARALLEL_REQUESTS - 1.0);
 
         assertThat(responses).extracting(r -> r.getStatusCode().value())
                 .as("every duplicate gets the original result, none fails")
@@ -111,6 +124,29 @@ class PaymentConcurrencyTest {
         assertThat(count("SELECT count(*) FROM idempotency_records WHERE idempotency_key = ?", key))
                 .as("the PROCESSING marker is rolled back together with the failed operation")
                 .isZero();
+    }
+
+    @Test
+    void exposesBusinessAndHttpMetricsForPrometheus() {
+        createPayment("create-" + UUID.randomUUID(), "ORDER-" + UUID.randomUUID());
+
+        ResponseEntity<String> scrape = http.getForEntity("/actuator/prometheus", String.class);
+
+        assertThat(scrape.getStatusCode().value()).isEqualTo(200);
+        assertThat(scrape.getBody())
+                .contains("payments_idempotency_total{application=\"payment-service\",operation=\"CREATE_PAYMENT\",outcome=\"executed\"")
+                .contains("payments_transitions_total{application=\"payment-service\",status=\"CREATED\"")
+                .contains("http_server_requests_seconds_bucket");
+    }
+
+    @Test
+    void reportsLivenessAndReadinessProbes() {
+        assertThat(http.getForEntity("/actuator/health/liveness", String.class).getStatusCode().value()).isEqualTo(200);
+        assertThat(http.getForEntity("/actuator/health/readiness", String.class).getStatusCode().value()).isEqualTo(200);
+    }
+
+    private double outcome(String operation, String outcome) {
+        return meters.counter("payments.idempotency", "operation", operation, "outcome", outcome).count();
     }
 
     private ResponseEntity<Map> createPayment(String idempotencyKey, String merchantReference) {

@@ -10,6 +10,7 @@ import com.example.payments.repository.PaymentRepository;
 import com.example.payments.service.exception.InvalidPaymentStateException;
 import com.example.payments.service.exception.PaymentNotFoundException;
 import com.example.payments.support.PostgresTestConfig;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabase;
@@ -25,7 +26,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
-@Import({PostgresTestConfig.class, PaymentService.class, IdempotencyService.class, PaymentMapper.class})
+@Import({PostgresTestConfig.class, PaymentService.class, IdempotencyService.class, PaymentMapper.class,
+        PaymentMetrics.class, SimpleMeterRegistry.class})
 class PaymentServiceTest {
 
     @Autowired

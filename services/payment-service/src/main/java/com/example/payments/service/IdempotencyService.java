@@ -21,11 +21,14 @@ public class IdempotencyService {
 
     private final IdempotencyRecordRepository idempotencyRecordRepository;
     private final PaymentRepository paymentRepository;
+    private final PaymentMetrics metrics;
 
     public IdempotencyService(IdempotencyRecordRepository idempotencyRecordRepository,
-                              PaymentRepository paymentRepository) {
+                              PaymentRepository paymentRepository,
+                              PaymentMetrics metrics) {
         this.idempotencyRecordRepository = idempotencyRecordRepository;
         this.paymentRepository = paymentRepository;
+        this.metrics = metrics;
     }
 
     @Transactional
@@ -45,6 +48,7 @@ public class IdempotencyService {
         // so the client can retry with the same key.
         Payment payment = operationHandler.get();
         completeRecord(record, payment.getId());
+        metrics.operationExecuted(operation);
         return payment;
     }
 
@@ -52,6 +56,7 @@ public class IdempotencyService {
                                    IdempotencyOperation operation,
                                    String idempotencyKey) {
         if (existing.getStatus() == IdempotencyRecordStatus.PROCESSING) {
+            metrics.operationInProgress(operation);
             throw new IdempotencyRequestInProgressException(operation.name(), idempotencyKey);
         }
 
@@ -60,8 +65,10 @@ public class IdempotencyService {
             throw new IdempotencyConflictException(operation.name(), idempotencyKey);
         }
 
-        return paymentRepository.findById(paymentId)
+        Payment payment = paymentRepository.findById(paymentId)
                 .orElseThrow(() -> new PaymentNotFoundException(paymentId));
+        metrics.operationReplayed(operation);
+        return payment;
     }
 
     private void completeRecord(IdempotencyRecord record, UUID paymentId) {

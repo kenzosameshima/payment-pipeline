@@ -13,6 +13,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.time.OffsetDateTime;
@@ -38,11 +39,14 @@ class IdempotencyServiceTest {
     @Mock
     private PaymentRepository paymentRepository;
 
+    private SimpleMeterRegistry meters;
+
     private IdempotencyService idempotencyService;
 
     @BeforeEach
     void setUp() {
-        idempotencyService = new IdempotencyService(idempotencyRecordRepository, paymentRepository);
+        meters = new SimpleMeterRegistry();
+        idempotencyService = new IdempotencyService(idempotencyRecordRepository, paymentRepository, new PaymentMetrics(meters));
     }
 
     @Test
@@ -64,6 +68,8 @@ class IdempotencyServiceTest {
 
         assertEquals(paymentId, result.getId());
         assertFalse(handlerRan.get(), "a replay must not re-run the business logic");
+        assertEquals(1.0, outcomeCount("CREATE_PAYMENT", "replayed"));
+        assertEquals(0.0, outcomeCount("CREATE_PAYMENT", "executed"));
     }
 
     @Test
@@ -107,6 +113,7 @@ class IdempotencyServiceTest {
         verify(idempotencyRecordRepository).saveAndFlush(marker);
         assertEquals(IdempotencyRecordStatus.COMPLETED, marker.getStatus());
         assertEquals(paymentId, marker.getPaymentId());
+        assertEquals(1.0, outcomeCount("SETTLE_PAYMENT", "executed"));
     }
 
     @Test
@@ -117,6 +124,7 @@ class IdempotencyServiceTest {
 
         assertThrows(IdempotencyRequestInProgressException.class,
                 () -> idempotencyService.execute(IdempotencyOperation.CREATE_PAYMENT, "idem-c", Payment::new));
+        assertEquals(1.0, outcomeCount("CREATE_PAYMENT", "in_progress"));
     }
 
     @Test
@@ -147,6 +155,11 @@ class IdempotencyServiceTest {
         // The surrounding transaction rolls back the marker; the service must not mark it completed.
         verify(idempotencyRecordRepository, never()).saveAndFlush(any(IdempotencyRecord.class));
         assertEquals(IdempotencyRecordStatus.PROCESSING, marker.getStatus());
+        assertEquals(0.0, outcomeCount("CREATE_PAYMENT", "executed"), "a failed operation is not counted as executed");
+    }
+
+    private double outcomeCount(String operation, String outcome) {
+        return meters.counter("payments.idempotency", "operation", operation, "outcome", outcome).count();
     }
 
     private void keyAlreadyClaimed(IdempotencyOperation operation, String key, IdempotencyRecord record) {

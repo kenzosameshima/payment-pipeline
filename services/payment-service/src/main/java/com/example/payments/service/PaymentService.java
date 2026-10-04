@@ -23,13 +23,16 @@ public class PaymentService {
     private final PaymentRepository paymentRepository;
     private final IdempotencyService idempotencyService;
     private final PaymentMapper paymentMapper;
+    private final PaymentMetrics metrics;
 
     public PaymentService(PaymentRepository paymentRepository,
                           IdempotencyService idempotencyService,
-                          PaymentMapper paymentMapper) {
+                          PaymentMapper paymentMapper,
+                          PaymentMetrics metrics) {
         this.paymentRepository = paymentRepository;
         this.idempotencyService = idempotencyService;
         this.paymentMapper = paymentMapper;
+        this.metrics = metrics;
     }
 
     @Transactional
@@ -78,6 +81,7 @@ public class PaymentService {
         payment.setAmount(request.getAmount());
         payment.setCurrency(request.getCurrency().toUpperCase(Locale.ROOT));
         payment.setStatus(PaymentStatus.CREATED);
+        metrics.paymentTransitioned(PaymentStatus.CREATED);
         payment.setCreatedAt(now);
         payment.setUpdatedAt(now);
 
@@ -94,6 +98,7 @@ public class PaymentService {
 
         OffsetDateTime now = Timestamps.now();
         payment.setStatus(PaymentStatus.AUTHORIZED);
+        metrics.paymentTransitioned(PaymentStatus.AUTHORIZED);
         payment.setAuthorizedAt(now);
         payment.setUpdatedAt(now);
 
@@ -110,6 +115,7 @@ public class PaymentService {
 
         OffsetDateTime now = Timestamps.now();
         payment.setStatus(PaymentStatus.SETTLED);
+        metrics.paymentTransitioned(PaymentStatus.SETTLED);
         payment.setSettledAt(now);
         payment.setUpdatedAt(now);
 
