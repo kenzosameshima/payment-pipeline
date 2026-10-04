@@ -1,13 +1,21 @@
 version: 2
 updates:
+  # Minor and patch updates only. Major upgrades (for example Spring Boot 3 -> 4) are
+  # migrations and are done deliberately by hand, not through an automated PR.
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: "maven"
     directory: "/"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
