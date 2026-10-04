@@ -1,0 +1,19 @@
+# Roadmap
+
+Each milestone is shippable on its own.
+
+1. **Harden the base.** Testcontainers (PostgreSQL) instead of H2, concurrency tests
+   (many parallel requests with one idempotency key must execute exactly once),
+   Micrometer + Prometheus metrics.
+2. **Transactional outbox.** Payment state change and outgoing event are written in one
+   database transaction; a relay publishes to Kafka. Solves the dual-write problem.
+3. **Idempotent consumers.** Processed-messages table, retries with backoff,
+   dead-letter topic.
+4. **Order and Inventory services with a saga.** Compensation on failure and timeouts
+   for stuck steps.
+5. **Failure-injection tests.** Kill a service mid-flow, duplicate messages, broker
+   downtime. Document what happens and why state stays consistent.
+6. **Observability and load testing.** OpenTelemetry traces across services, Grafana
+   dashboard, k6 run with one documented bottleneck and fix.
+7. **Write-up.** Architecture and sequence diagrams, trade-offs (saga vs 2PC,
+   at-least-once delivery plus idempotency).
