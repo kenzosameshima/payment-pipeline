@@ -8,12 +8,16 @@ import com.example.payments.domain.Payment;
 import com.example.payments.repository.IdempotencyRecordRepository;
 import com.example.payments.repository.PaymentRepository;
 import com.example.payments.service.exception.IdempotencyConflictException;
+import com.example.payments.service.exception.IdempotencyKeyReusedException;
 import com.example.payments.service.exception.IdempotencyRequestInProgressException;
 import com.example.payments.service.exception.PaymentNotFoundException;
 import jakarta.transaction.Transactional;
 import org.springframework.stereotype.Service;
 
-import java.time.OffsetDateTime;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
 import java.util.UUID;
 import java.util.function.Supplier;
 
@@ -32,16 +36,29 @@ public class IdempotencyService {
         this.metrics = metrics;
     }
 
+    /**
+     * Runs the operation once per (operation, key) and replays its result for a retry.
+     *
+     * @param request what the operation is asked to do, in a canonical form (see {@link PaymentService}): a
+     *                retry has the same one, so a key that comes back with a different one is a client mistake
+     *                and is refused rather than answered with the result of the first request
+     */
     @Transactional
     public Payment execute(IdempotencyOperation operation,
                            String idempotencyKey,
+                           String request,
                            Supplier<Payment> operationHandler) {
-        boolean claimed = idempotencyRecordRepository.claimKey(operation, idempotencyKey, MessagingTime.now()) == 1;
+        String fingerprint = fingerprint(request);
+        boolean claimed = idempotencyRecordRepository.claimKey(operation, idempotencyKey, fingerprint, MessagingTime.now()) == 1;
         IdempotencyRecord record = idempotencyRecordRepository
                 .findByOperationAndIdempotencyKey(operation, idempotencyKey)
                 .orElseThrow(() -> new IdempotencyConflictException(operation.name(), idempotencyKey));
 
         if (!claimed) {
+            // Keys recorded before fingerprints were kept have none, and are replayed as they always were.
+            if (record.getRequestFingerprint() != null && !record.getRequestFingerprint().equals(fingerprint)) {
+                throw new IdempotencyKeyReusedException(operation.name(), idempotencyKey);
+            }
             return replayExisting(record, operation, idempotencyKey);
         }
 
@@ -70,6 +87,16 @@ public class IdempotencyService {
                 .orElseThrow(() -> new PaymentNotFoundException(paymentId));
         metrics.operationReplayed(operation);
         return payment;
+    }
+
+    private static String fingerprint(String request) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(request.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(digest);
+        } catch (NoSuchAlgorithmException ex) {
+            // Every Java platform has SHA-256.
+            throw new IllegalStateException("SHA-256 is not available", ex);
+        }
     }
 
     private void completeRecord(IdempotencyRecord record, UUID paymentId) {

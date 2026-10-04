@@ -40,6 +40,7 @@ public class PaymentService {
         Payment payment = idempotencyService.execute(
                 IdempotencyOperation.CREATE_PAYMENT,
                 idempotencyKey,
+                createFingerprint(request),
                 () -> lifecycle.create(request.getMerchantReference(), request.getAmount(), request.getCurrency())
         );
 
@@ -53,6 +54,7 @@ public class PaymentService {
         Payment payment = idempotencyService.execute(
                 IdempotencyOperation.AUTHORIZE_PAYMENT,
                 idempotencyKey,
+                paymentId.toString(),
                 () -> lifecycle.authorize(find(paymentId))
         );
 
@@ -66,10 +68,20 @@ public class PaymentService {
         Payment payment = idempotencyService.execute(
                 IdempotencyOperation.SETTLE_PAYMENT,
                 idempotencyKey,
+                paymentId.toString(),
                 () -> lifecycle.settle(find(paymentId))
         );
 
         return paymentMapper.toResponse(payment);
+    }
+
+    /**
+     * What a create request asks for. The amount is normalised, so 125.5 and 125.50 are the same request. Authorize
+     * and settle are identified by the payment alone: their bodies carry references the service does not act on.
+     */
+    private static String createFingerprint(CreatePaymentRequest request) {
+        return request.getMerchantReference() + "|" + request.getAmount().stripTrailingZeros().toPlainString()
+                + "|" + request.getCurrency();
     }
 
     private Payment find(UUID paymentId) {

@@ -31,6 +31,10 @@ public class IdempotencyRecord {
     @Column(nullable = false, length = 16)
     private IdempotencyRecordStatus status;
 
+    /** SHA-256 of the request the key was first used for; null for keys recorded before it was kept. */
+    @Column(name = "request_fingerprint", length = 64)
+    private String requestFingerprint;
+
     @Column(name = "payment_id")
     private UUID paymentId;
 
@@ -66,6 +70,14 @@ public class IdempotencyRecord {
 
     public void setStatus(IdempotencyRecordStatus status) {
         this.status = status;
+    }
+
+    public String getRequestFingerprint() {
+        return requestFingerprint;
+    }
+
+    public void setRequestFingerprint(String requestFingerprint) {
+        this.requestFingerprint = requestFingerprint;
     }
 
     public UUID getPaymentId() {

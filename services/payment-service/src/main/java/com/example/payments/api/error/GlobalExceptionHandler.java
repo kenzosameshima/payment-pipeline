@@ -1,6 +1,7 @@
 package com.example.payments.api.error;
 
 import com.example.payments.service.exception.IdempotencyConflictException;
+import com.example.payments.service.exception.IdempotencyKeyReusedException;
 import com.example.payments.service.exception.IdempotencyRequestInProgressException;
 import com.example.payments.service.exception.InvalidPaymentStateException;
 import com.example.payments.service.exception.MissingIdempotencyKeyException;
@@ -70,6 +71,16 @@ public class GlobalExceptionHandler {
         return build(HttpStatus.CONFLICT,
                 "IDEMPOTENCY_KEY_CONFLICT",
                 "Idempotency key conflict",
+                request,
+                List.of(ex.getMessage()));
+    }
+
+    @ExceptionHandler(IdempotencyKeyReusedException.class)
+    public ResponseEntity<ApiError> handleIdempotencyKeyReused(IdempotencyKeyReusedException ex,
+                                                                HttpServletRequest request) {
+        return build(HttpStatus.CONFLICT,
+                "IDEMPOTENCY_KEY_REUSED",
+                "The Idempotency-Key was already used for a different request",
                 request,
                 List.of(ex.getMessage()));
     }

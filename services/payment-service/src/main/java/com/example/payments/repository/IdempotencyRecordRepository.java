@@ -15,8 +15,8 @@ public interface IdempotencyRecordRepository extends JpaRepository<IdempotencyRe
     Optional<IdempotencyRecord> findByOperationAndIdempotencyKey(IdempotencyOperation operation, String idempotencyKey);
 
     /**
-     * Atomically claims an idempotency key. Returns 1 if this call inserted the PROCESSING marker,
-     * 0 if the key already exists.
+     * Atomically claims an idempotency key for the request with this fingerprint. Returns 1 if this call
+     * inserted the PROCESSING marker, 0 if the key already exists.
      *
      * A plain INSERT that violates the unique constraint cannot be caught and recovered from inside
      * the same transaction: the failed Hibernate session is left unusable. ON CONFLICT DO NOTHING
@@ -26,11 +26,12 @@ public interface IdempotencyRecordRepository extends JpaRepository<IdempotencyRe
      */
     @Modifying(flushAutomatically = true)
     @Query(value = """
-            INSERT INTO idempotency_records (operation, idempotency_key, status, created_at, updated_at)
-            VALUES (:#{#operation.name()}, :idempotencyKey, 'PROCESSING', :now, :now)
+            INSERT INTO idempotency_records (operation, idempotency_key, request_fingerprint, status, created_at, updated_at)
+            VALUES (:#{#operation.name()}, :idempotencyKey, :fingerprint, 'PROCESSING', :now, :now)
             ON CONFLICT (operation, idempotency_key) DO NOTHING
             """, nativeQuery = true)
     int claimKey(@Param("operation") IdempotencyOperation operation,
                  @Param("idempotencyKey") String idempotencyKey,
+                 @Param("fingerprint") String fingerprint,
                  @Param("now") OffsetDateTime now);
 }
