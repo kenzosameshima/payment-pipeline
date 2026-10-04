@@ -32,9 +32,10 @@ import java.util.stream.Collectors;
  * oversell. Releasing always answers, even when there is nothing to give back, and leaves a tombstone so that a
  * reservation request arriving after its own cancellation does nothing.
  *
- * Commands are idempotent by state too: reserving for an order that already has a reservation, or releasing one
- * that is already released, changes nothing and publishes nothing. The event for the first application is
- * already on its way (the outbox is reliable).
+ * Commands are idempotent by state too. Reserving for an order that already has an answer changes nothing and is
+ * ignored: the sender does not retry a reservation, it compensates. Releasing is retried, so it always answers: a
+ * release for an order that is already released changes nothing and acknowledges again, which lets a sender that
+ * missed the first acknowledgement converge instead of waiting for ever. The extra acknowledgement is harmless.
  */
 @Service
 public class InventoryCommandHandler {
@@ -44,7 +45,7 @@ public class InventoryCommandHandler {
         /** There was not enough stock; a failure event was published. */
         REJECTED,
         RELEASED,
-        /** The order already has the outcome the command asks for; nothing changed. */
+        /** The order already has the outcome the command asks for; nothing changed. A release is acknowledged again. */
         ALREADY_DONE,
         /** This exact command was applied before; nothing changed. */
         DUPLICATE
@@ -127,6 +128,8 @@ public class InventoryCommandHandler {
                 return Outcome.RELEASED;
             }
             default -> {
+                // Already released: nothing to give back, but the sender may have missed the first acknowledgement.
+                events.record(InventoryEventType.STOCK_RELEASED, command.orderId(), inventory.reservedItems(command.orderId()), null);
                 return Outcome.ALREADY_DONE;
             }
         }

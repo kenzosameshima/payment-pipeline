@@ -14,7 +14,7 @@ were sent: a release can never overtake the reservation it undoes. Unknown field
 | Command | Does | If it cannot |
 |---------|------|--------------|
 | `ReserveStock` (`orderId`, `items`: `[{sku, quantity}]`) | Holds every item: moves the quantities from available to reserved | Not enough stock for any item: **nothing** is held and `StockReservationFailed` says why. The order already has a reservation: nothing changes |
-| `ReleaseStock` (`orderId`) | Gives back whatever the order holds | Nothing held: still answers, and leaves a tombstone. Already released: nothing changes |
+| `ReleaseStock` (`orderId`) | Gives back whatever the order holds | Nothing held: still answers, and leaves a tombstone. Already released: nothing changes, and `StockReleased` is sent again |
 
 ```json
 {
@@ -63,8 +63,10 @@ Topic `inventory.events`, **keyed by `orderId`**. Headers: `event-id` and `event
   saga that asked is waiting. It also records a tombstone (`reservations.status = RELEASED`), so a reservation
   request that reaches the service after its own cancellation finds the row and does nothing instead of holding
   stock for an order that no longer exists.
-- **Idempotent by state.** Reserving for an order that already has an answer, or releasing one that is already
-  released, changes nothing and publishes nothing; the event for the first application is already on its way.
+- **Idempotent by state, and a release always answers.** Reserving for an order that already has an answer changes
+  nothing and is ignored: the sender does not retry a reservation, it compensates. A release is retried when the
+  sender has not heard back, so releasing an order that is already released changes nothing and acknowledges again,
+  letting a sender that missed the first answer converge instead of waiting for ever.
 
 ## Stock API
 

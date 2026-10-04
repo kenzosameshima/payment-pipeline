@@ -230,7 +230,7 @@ class InventoryCommandHandlerTest {
     }
 
     @Test
-    void releasingTwiceGivesTheStockBackOnce() {
+    void releasingTwiceGivesTheStockBackOnceButAcknowledgesBoth() {
         String a = stocked("A", 10);
         UUID orderId = UUID.randomUUID();
         handler.handle(Commands.reserve(orderId, item(a, 4)));
@@ -240,7 +240,9 @@ class InventoryCommandHandlerTest {
 
         assertThat(outcome).isEqualTo(Outcome.ALREADY_DONE);
         assertThat(level(a)).isEqualTo(new StockLevel(a, 10, 0));
-        assertThat(eventTypes(orderId)).as("the first release's acknowledgement is already on its way").hasSize(2);
+        assertThat(eventTypes(orderId)).as("a sender that retried hears the outcome again")
+                .containsExactly("StockReserved", "StockReleased", "StockReleased");
+        assertThat((java.util.List<?>) JsonPath.read(lastEvent(orderId), "$.items")).hasSize(1);
     }
 
     @Test
