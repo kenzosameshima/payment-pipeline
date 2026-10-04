@@ -25,10 +25,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * The ledger against a real PostgreSQL. Tests share the database, so each uses its own random currency
- * and its own payments.
+ * The ledger against a real PostgreSQL, with the Kafka listener switched off. Tests share the
+ * database, so each uses its own random currency and its own payments.
  */
-@SpringBootTest
+@SpringBootTest(properties = "spring.kafka.listener.auto-startup=false")
 @Import(PostgresTestConfig.class)
 class LedgerServiceTest {
 

@@ -8,10 +8,32 @@ spring:
   flyway:
     enabled: true
     locations: classpath:db/migration
+  kafka:
+    # Host-side address of the Redpanda container started by docker compose.
+    bootstrap-servers: localhost:19092
+    consumer:
+      group-id: ledger-service
+      # A new consumer group starts from the beginning of the topic: no settlement is skipped.
+      auto-offset-reset: earliest
+      # Offsets are committed by the listener container after each record is processed.
+      enable-auto-commit: false
+    listener:
+      ack-mode: record
+    producer:
+      # Used only to publish dead letters.
+      acks: all
+      properties:
+        enable.idempotence: true
 
 ledger:
+  topic: payment.events
   dedup:
     retention: 7d
+  retry:
+    max-retries: 5
+    initial-interval: 500ms
+    multiplier: 2.0
+    max-interval: 10s
 
 server:
   port: 8081
