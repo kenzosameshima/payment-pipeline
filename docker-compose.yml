@@ -55,8 +55,11 @@ services:
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/payments
       SPRING_DATASOURCE_USERNAME: payments_user
       SPRING_DATASOURCE_PASSWORD: payments_pass
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: redpanda:9092
     depends_on:
       postgres:
+        condition: service_healthy
+      redpanda:
         condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:8080/actuator/health/readiness | grep -q UP"]

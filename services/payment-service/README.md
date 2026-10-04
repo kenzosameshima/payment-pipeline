@@ -110,12 +110,13 @@ curl -X POST http://localhost:8080/api/v1/payments/550e8400-e29b-41d4-a716-44665
 
 ## Technology Stack
 
-- **Java 21** — previous LTS release
-- **Spring Boot 3** — Framework for REST APIs
+- **Java 21**
+- **Spring Boot 3.5** — Framework for REST APIs
 - **Spring Data JPA** — Data persistence layer
-- **PostgreSQL** — Relational database
+- **PostgreSQL 16** — Relational database
 - **Flyway** — Database migrations
-- **JUnit 5 + Mockito** — Testing framework
+- **Apache Kafka API (Redpanda locally)** — Event streaming, through Spring for Apache Kafka
+- **JUnit 5, Mockito, Testcontainers** — Testing
 - **Maven** — Build tool
 
 ## Project Structure
@@ -126,6 +127,7 @@ src/
 │   ├── java/com/example/payments/
 │   │   ├── api/              # REST controllers, DTOs, error handlers
 │   │   ├── service/          # Business logic, idempotency, mappers
+│   │   ├── outbox/           # Transactional outbox: writer, relay to Kafka, purge, metrics
 │   │   ├── repository/       # JPA repositories
 │   │   ├── domain/           # Entities, enums
 │   │   └── config/           # Spring configuration
@@ -133,7 +135,9 @@ src/
 │       └── db/migration/     # Flyway SQL migrations
 └── test/
     └── java/com/example/payments/
-        ├── service/          # Unit tests for services
+        ├── api/              # HTTP-level concurrency tests
+        ├── outbox/           # Outbox write path, relay, and Kafka end-to-end tests
+        ├── service/          # Unit and persistence tests for services
         └── repository/       # Integration tests for repositories
 ```
 
@@ -160,8 +164,48 @@ This guarantees no duplicate business execution for the same `(operation, idempo
 
 `IDEMPOTENCY_REQUEST_IN_PROGRESS` (HTTP 409) is retained as a defensive response for a visible `PROCESSING` marker, which the blocking behavior above makes unlikely in practice.
 
-## Error Handling
+## Events
 
+Every state change publishes an event to Kafka through a **transactional outbox** (design and
+trade-offs: [ADR 0001](../../docs/adr/0001-transactional-outbox.md)).
+
+| Event | Emitted when |
+|-------|--------------|
+| `PaymentCreated` | a payment is created |
+| `PaymentAuthorized` | a `CREATED` payment is authorized |
+| `PaymentSettled` | an `AUTHORIZED` payment is settled |
+
+Topic `payment.events`, **keyed by `paymentId`** so the events of one payment share a partition
+and are consumed in order. Headers: `event-id` and `event-type`. Body (schema version 1):
+
+```json
+{
+  "eventId": "6c1f0e0a-7d1b-4a39-9a0e-2f4f7c1f5b11",
+  "eventType": "PaymentCreated",
+  "occurredAt": "2026-10-04T14:09:57.430897Z",
+  "paymentId": "da2ea4a0-54ec-4fbf-a565-06fb61ede032",
+  "merchantReference": "ORDER-1001",
+  "amount": "125.5000",
+  "currency": "USD",
+  "status": "CREATED"
+}
+```
+
+Guarantees:
+
+- **Atomic with the state change.** The event is a row written in the same database transaction. If the
+  payment does not commit, there is no event; if it commits, the event is durable even if Kafka is down.
+- **No events for replays or rejected requests.** Only the request that actually executed emits one.
+- **At-least-once.** A crash between the broker's acknowledgement and marking the row published sends the
+  event again. Consumers deduplicate on `eventId`.
+- **Ordered per payment.** The relay publishes oldest first and stops at the first failed send.
+
+Operating it: `outbox_oldest_pending_age_seconds` is the metric to alert on. Also exposed:
+`outbox_events_pending`, `outbox_events_published_total` and `outbox_publish_failures_total`.
+Relay settings live under `outbox.*` in `application.yml`; `outbox.relay.enabled=false` turns the
+relay off (events then accumulate in the table).
+
+## Error Handling
 All API responses include standardized error envelopes with:
 - `timestamp` — ISO 8601
 - `status` — HTTP status code
@@ -219,6 +263,11 @@ Docker must be running: integration tests start a PostgreSQL 16 container with T
 |-------|-------|----------------|
 | `PaymentConcurrencyTest` | Full HTTP, real PostgreSQL | 50 parallel requests: same-key replay, state-machine races, failed operations release their key, metrics, probes |
 | `PaymentServiceTest` | Persistence slice, real PostgreSQL | Create, authorize, settle and error paths |
+| `OutboxRecordingTest` | Full HTTP, real PostgreSQL | One event per transition and none for replays, parallel duplicates or rejected requests; refuses to write outside a transaction |
+| `OutboxAtomicityTest` | Full HTTP, real PostgreSQL | When the event cannot be written, neither the payment nor its idempotency key is persisted |
+| `OutboxRelayKafkaTest` | Real PostgreSQL and a real Redpanda broker | Events reach Kafka keyed by payment id, in order, with headers, and are never re-sent once acknowledged |
+| `OutboxRelayTest` | Unit (Mockito) | Relay lock, ordering, stop-at-first-failure, batch size, metrics |
+| `OutboxEventRepositoryTest` | Persistence slice, real PostgreSQL | Oldest-first reads, retention purge, and the advisory lock being exclusive across transactions |
 | `IdempotencyServiceTest` | Unit (Mockito) | Claim, replay, in-progress and failure paths, metric outcomes |
 | `*RepositoryTest` | Persistence slice, real PostgreSQL | Mapping and the unique `(operation, key)` constraint |
 

@@ -2,10 +2,10 @@
 
 Each milestone is shippable on its own.
 
-1. **Harden the base.** Testcontainers (PostgreSQL) instead of H2, concurrency tests
+1. **Harden the base.** *(done)* Testcontainers (PostgreSQL) instead of H2, concurrency tests
    (many parallel requests with one idempotency key must execute exactly once),
    Micrometer + Prometheus metrics.
-2. **Transactional outbox.** Payment state change and outgoing event are written in one
+2. **Transactional outbox.** *(done, see [ADR 0001](adr/0001-transactional-outbox.md))* Payment state change and outgoing event are written in one
    database transaction; a relay publishes to Kafka. Solves the dual-write problem.
 3. **Idempotent consumers.** Processed-messages table, retries with backoff,
    dead-letter topic.
