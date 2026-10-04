@@ -126,7 +126,8 @@ src/
 ├── main/
 │   ├── java/com/example/payments/
 │   │   ├── api/              # REST controllers, DTOs, error handlers
-│   │   ├── service/          # Business logic, idempotency, mappers
+│   │   ├── service/          # Business logic, the payment state machine, idempotency, mappers
+│   │   ├── commands/         # Commands from the order service: parser, idempotent handler, Kafka listener
 │   │   ├── events/           # Payment event types and the recording of events in the outbox
 │   │   ├── repository/       # JPA repositories
 │   │   ├── domain/           # Entities, enums
@@ -136,6 +137,7 @@ src/
 └── test/
     └── java/com/example/payments/
         ├── api/              # HTTP-level concurrency tests
+        ├── commands/         # Command parsing, handling and Kafka end-to-end tests
         ├── events/           # Event recording, atomicity and Kafka delivery tests
         ├── service/          # Unit and persistence tests for services
         └── repository/       # Integration tests for repositories
@@ -144,10 +146,14 @@ src/
 ## Payment State Machine
 
 ```
-CREATED --[authorize]--> AUTHORIZED --[settle]--> SETTLED
+CREATED --authorize--> AUTHORIZED --settle--> SETTLED
+   |                       |
+   +--decline--> DECLINED  +--void--> VOIDED     (void is also allowed from CREATED)
 ```
 
-Invalid transitions are rejected with HTTP 422.
+The HTTP API authorizes and settles; **declining and voiding happen only through commands** (below). Invalid
+transitions are rejected with HTTP 422 over HTTP, and with a rejection event over Kafka. The transitions live in
+`PaymentLifecycle`, which both paths share, and `PaymentLifecycleTest` pins down every allowed and every refused one.
 
 ## Idempotency Guarantees
 
@@ -176,7 +182,10 @@ metrics come from the shared [messaging library](../../libs/messaging/README.md)
 | `PaymentCreated` | a payment is created |
 | `PaymentAuthorized` | a `CREATED` payment is authorized |
 | `PaymentSettled` | an `AUTHORIZED` payment is settled |
-
+| `PaymentDeclined` | a `CREATED` payment is refused at authorization; the body has a `reason` |
+| `PaymentVoided` | a `CREATED` or `AUTHORIZED` payment is cancelled |
+| `PaymentSettlementRejected` | a settle command found the payment not `AUTHORIZED`; the state is unchanged and `reason` says why |
+| `PaymentVoidRejected` | a void command found the payment already `SETTLED`; the state is unchanged and `reason` says why |
 Topic `payment.events`, **keyed by `paymentId`** so the events of one payment share a partition
 and are consumed in order. Headers: `event-id` and `event-type`. Body (schema version 1):
 
@@ -193,6 +202,9 @@ and are consumed in order. Headers: `event-id` and `event-type`. Body (schema ve
 }
 ```
 
+The optional `reason` field appears only on the events that need one (a decline or a rejection) and is left out
+of the others, so those are unchanged. Consumers ignore fields they do not know.
+
 Guarantees:
 
 - **Atomic with the state change.** The event is a row written in the same database transaction. If the
@@ -206,6 +218,46 @@ Operating it: `outbox_oldest_pending_age_seconds` is the metric to alert on. Als
 `outbox_events_pending`, `outbox_events_published_total` and `outbox_publish_failures_total`.
 Relay settings live under `outbox.*` in `application.yml` (see the library's README); `outbox.relay.enabled=false` turns the
 relay off (events then accumulate in the table).
+
+## Commands
+
+The payment service is the payment step of the order saga. It consumes commands from the order service on
+`payment.commands`, **keyed by `orderId`** so the commands of one order are applied in the order they were sent.
+Every command carries a `commandId`; the payment it concerns is found by its merchant reference, which is the order id.
+
+| Command | Does | If it cannot |
+|---------|------|--------------|
+| `AuthorizePayment` (`orderId`, `amount`, `currency`) | Creates the payment and authorizes it, or declines it if the amount exceeds `payments.authorization-limit` (default 10000.00) | A payment for the order already exists: nothing changes |
+| `SettlePayment` (`orderId`) | Settles an `AUTHORIZED` payment | Already `SETTLED`: nothing changes. Any other state: `PaymentSettlementRejected` |
+| `VoidPayment` (`orderId`) | Voids a `CREATED` or `AUTHORIZED` payment | Already `VOIDED` or `DECLINED`: nothing changes. `SETTLED`: `PaymentVoidRejected` |
+
+- **Exactly-once effect.** The command id is claimed in the transaction that applies it, so a redelivered command does
+  nothing, 20 concurrent deliveries apply it once, and a failure after the claim releases it for the retry.
+- **Idempotent by state as well.** A command for a state the payment is already in changes nothing and publishes
+  nothing: the event for the first application is already on its way, so the sender hears the outcome.
+- **The sender hears every outcome.** When a command cannot be applied, the state stays as it is and a rejection
+  event says why, otherwise the saga would wait for ever. A command for an order with no payment is logged and counted
+  (`payments_commands_total{outcome="PAYMENT_NOT_FOUND"}`); commands of one order are applied in order, so it means the sender is wrong.
+- **Malformed commands are not guessed at.** A message that is not JSON, lacks a field, has an amount the column
+  would round, or names an unknown command type goes straight to `payment.commands.DLT` with the failure in headers.
+  An unknown type is an error here, unlike an unknown event type for a consumer, because dropping it would leave the
+  sender's saga waiting.
+
+Body (schema version 1; unknown fields are ignored):
+
+```
+json
+{
+  "commandId": "3f1d5a9e-6c0b-4b8e-9d57-6a1c2f0e8b44",
+  "commandType": "AuthorizePayment",
+  "orderId": "7b1c6e2a-9d3f-4e55-8f0a-1c2d3e4f5a6b",
+  "amount": "125.5000",
+  "currency": "USD"
+}
+```
+
+Metrics: `payments_commands_total{outcome}` (`AUTHORIZED`, `DECLINED`, `SETTLED`, `VOIDED`, `REJECTED`,
+`ALREADY_DONE`, `DUPLICATE`, `PAYMENT_NOT_FOUND`), plus the library's `messaging_consumer_*` counters for retries and dead letters.
 
 ## Error Handling
 All API responses include standardized error envelopes with:
@@ -237,7 +289,7 @@ Migrations apply automatically via Flyway on startup.
 - `merchant_reference` (VARCHAR 128) — Merchant's order ID
 - `amount` (NUMERIC 19,4) — Payment amount
 - `currency` (VARCHAR 3) — ISO 4217 currency code
-- `status` (VARCHAR 32) — CREATED | AUTHORIZED | SETTLED
+- `status` (VARCHAR 32) — CREATED | AUTHORIZED | SETTLED | DECLINED | VOIDED
 - `version` (BIGINT) — Optimistic locking version column
 - `created_at`, `updated_at`, `authorized_at`, `settled_at` — Timestamps
 
@@ -265,6 +317,10 @@ Docker must be running: integration tests start a PostgreSQL 16 container with T
 |-------|-------|----------------|
 | `PaymentConcurrencyTest` | Full HTTP, real PostgreSQL | 50 parallel requests: same-key replay, state-machine races, failed operations release their key, metrics, probes |
 | `PaymentServiceTest` | Persistence slice, real PostgreSQL | Create, authorize, settle and error paths |
+| `PaymentLifecycleTest` | Persistence slice, real PostgreSQL | Every allowed transition of the state machine and every refused one, with the event each records |
+| `PaymentCommandParserTest` | Unit | What is accepted and rejected, including an unknown command type, an amount the column would round, and fields a later sender adds |
+| `PaymentCommandHandlerTest` | Full context, real PostgreSQL | Authorize, decline at and over the limit, settle, void, every rejection, redelivery, a different command for the same order, 20 concurrent deliveries, and a failure after the claim releasing the command |
+| `PaymentCommandConsumerTest` | Real PostgreSQL and a real Redpanda broker | Commands in, events out: authorize then settle, void, decline with its reason, a redelivered command producing no more events, and malformed or unknown commands dead-lettered while later ones still run |
 | `PaymentEventRecordingTest` | Full HTTP, real PostgreSQL | One event per transition and none for replays, parallel duplicates or rejected requests; refuses to write outside a transaction |
 | `PaymentEventAtomicityTest` | Full HTTP, real PostgreSQL | When the event cannot be written, neither the payment nor its idempotency key is persisted |
 | `PaymentEventDeliveryTest` | Real PostgreSQL and a real Redpanda broker | Events reach Kafka keyed by payment id, in order, with headers, and are never re-sent once acknowledged |
