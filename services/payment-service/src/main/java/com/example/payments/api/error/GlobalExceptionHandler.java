@@ -9,17 +9,26 @@ import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.validation.FieldError;
+import org.springframework.web.ErrorResponse;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingRequestHeaderException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
 import java.time.OffsetDateTime;
 import java.util.List;
 
+/**
+ * Maps failures to {@link ApiError}s. The exceptions of this service carry messages written for the caller and
+ * are passed on; what comes from the framework or the database is never echoed, because it names classes,
+ * tables and statements.
+ */
 @RestControllerAdvice
 public class GlobalExceptionHandler {
 
@@ -33,6 +42,17 @@ public class GlobalExceptionHandler {
                 .toList();
 
         return build(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "Request validation failed", request, details);
+    }
+
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    public ResponseEntity<ApiError> handleUnreadableBody(HttpMessageNotReadableException ex, HttpServletRequest request) {
+        return build(HttpStatus.BAD_REQUEST, "MALFORMED_REQUEST", "The request body is missing or is not valid JSON", request, List.of());
+    }
+
+    @ExceptionHandler(MethodArgumentTypeMismatchException.class)
+    public ResponseEntity<ApiError> handleParameterType(MethodArgumentTypeMismatchException ex, HttpServletRequest request) {
+        return build(HttpStatus.BAD_REQUEST, "INVALID_PARAMETER", "A request parameter has the wrong format", request,
+                List.of(ex.getName() + ": the value is not valid"));
     }
 
     @ExceptionHandler({MissingRequestHeaderException.class, MissingIdempotencyKeyException.class})
@@ -49,20 +69,20 @@ public class GlobalExceptionHandler {
                                                                HttpServletRequest request) {
         return build(HttpStatus.CONFLICT,
                 "IDEMPOTENCY_KEY_CONFLICT",
-            "Idempotency key conflict",
+                "Idempotency key conflict",
                 request,
                 List.of(ex.getMessage()));
     }
 
-        @ExceptionHandler(IdempotencyRequestInProgressException.class)
-        public ResponseEntity<ApiError> handleIdempotencyInProgress(IdempotencyRequestInProgressException ex,
-                                     HttpServletRequest request) {
+    @ExceptionHandler(IdempotencyRequestInProgressException.class)
+    public ResponseEntity<ApiError> handleIdempotencyInProgress(IdempotencyRequestInProgressException ex,
+                                                                 HttpServletRequest request) {
         return build(HttpStatus.CONFLICT,
-            "IDEMPOTENCY_REQUEST_IN_PROGRESS",
-            "An idempotent request with this key is currently being processed",
-            request,
-            List.of(ex.getMessage()));
-        }
+                "IDEMPOTENCY_REQUEST_IN_PROGRESS",
+                "An idempotent request with this key is currently being processed",
+                request,
+                List.of(ex.getMessage()));
+    }
 
     @ExceptionHandler(PaymentNotFoundException.class)
     public ResponseEntity<ApiError> handleNotFound(PaymentNotFoundException ex, HttpServletRequest request) {
@@ -89,20 +109,32 @@ public class GlobalExceptionHandler {
                 "CONCURRENT_MODIFICATION",
                 "Payment was modified concurrently, please retry",
                 request,
-                List.of(ex.getMessage()));
+                List.of());
     }
 
+    /**
+     * Everything else. The framework reports a request it refuses (wrong HTTP method, wrong media type, unknown
+     * path) as an {@link ErrorResponse} that already carries the right status; that status is kept. Anything
+     * other than that is a failure of this service: it is logged with its cause and answered with a 500 that
+     * says nothing about it.
+     */
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ApiError> handleGeneric(Exception ex, HttpServletRequest request) {
+        if (ex instanceof ErrorResponse refused && refused.getStatusCode().is4xxClientError()) {
+            HttpStatusCode status = refused.getStatusCode();
+            HttpStatus known = HttpStatus.resolve(status.value());
+            return build(status, "REQUEST_REJECTED", known == null ? "The request was rejected" : known.getReasonPhrase(),
+                    request, List.of());
+        }
         log.error("Unhandled exception for {} {}", request.getMethod(), request.getRequestURI(), ex);
         return build(HttpStatus.INTERNAL_SERVER_ERROR,
                 "INTERNAL_SERVER_ERROR",
                 "An unexpected error occurred",
                 request,
-                List.of(ex.getMessage()));
+                List.of());
     }
 
-    private ResponseEntity<ApiError> build(HttpStatus status,
+    private ResponseEntity<ApiError> build(HttpStatusCode status,
                                            String code,
                                            String message,
                                            HttpServletRequest request,
