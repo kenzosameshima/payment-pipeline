@@ -40,10 +40,14 @@ class ConsumedEventsContractTest {
                 "The payment is VOIDED; only AUTHORIZED payments can be settled"));
         events.put("payment-void-rejected", payment(9, SagaEventType.PAYMENT_VOID_REJECTED, "125.5000", "SETTLED",
                 "The payment is already SETTLED and cannot be voided"));
+        events.put("payment-refunded", payment(17, SagaEventType.PAYMENT_REFUNDED, "125.5000", "REFUNDED", null));
+        events.put("payment-refund-rejected", payment(18, SagaEventType.PAYMENT_REFUND_REJECTED, "125.5000", "VOIDED",
+                "The payment is VOIDED; only SETTLED payments can be refunded"));
         // Made over the HTTP API, for no order.
         events.put("payment-created-over-http", Optional.empty());
         events.put("payment-authorized-over-http", Optional.empty());
         events.put("payment-settled-over-http", Optional.empty());
+        events.put("payment-refunded-over-http", Optional.empty());
         return events;
     }
 

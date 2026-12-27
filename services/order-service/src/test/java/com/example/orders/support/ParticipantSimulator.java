@@ -82,6 +82,7 @@ public class ParticipantSimulator implements AutoCloseable {
         on("ReserveStock", command -> List.of(inventory(command, "StockReserved", null)));
         on("SettlePayment", command -> List.of(payment(command, "PaymentSettled", null)));
         on("VoidPayment", command -> List.of(payment(command, "PaymentVoided", null)));
+        on("RefundPayment", command -> List.of(payment(command, "PaymentRefunded", null)));
         on("ReleaseStock", command -> List.of(inventory(command, "StockReleased", null)));
         duplicateReplies = false;
         return this;

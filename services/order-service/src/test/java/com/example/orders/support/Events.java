@@ -63,6 +63,18 @@ public final class Events {
         return new SagaEvent(UUID.randomUUID(), SagaEventType.PAYMENT_VOID_REJECTED, orderId, UUID.randomUUID(), AMOUNT, CURRENCY, status, reason);
     }
 
+    public static SagaEvent paymentRefunded(UUID orderId, UUID paymentId) {
+        return paymentRefunded(orderId, paymentId, AMOUNT, CURRENCY);
+    }
+
+    public static SagaEvent paymentRefunded(UUID orderId, UUID paymentId, BigDecimal amount, String currency) {
+        return new SagaEvent(UUID.randomUUID(), SagaEventType.PAYMENT_REFUNDED, orderId, paymentId, amount, currency, "REFUNDED", null);
+    }
+
+    public static SagaEvent paymentRefundRejected(UUID orderId, String status, String reason) {
+        return new SagaEvent(UUID.randomUUID(), SagaEventType.PAYMENT_REFUND_REJECTED, orderId, UUID.randomUUID(), AMOUNT, CURRENCY, status, reason);
+    }
+
     public static SagaEvent stockReleased(UUID orderId) {
         return new SagaEvent(UUID.randomUUID(), SagaEventType.STOCK_RELEASED, orderId, null, null, null, null, null);
     }

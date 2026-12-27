@@ -95,8 +95,8 @@ class SagaEventParserTest {
     }
 
     @Test
-    void rejectsAnAuthorizationOrSettlementThatDoesNotSayWhatWasPaid() {
-        for (String type : List.of("PaymentAuthorized", "PaymentSettled")) {
+    void rejectsAnEventThatMovesMoneyWithoutSayingWhichAndHowMuch() {
+        for (String type : List.of("PaymentAuthorized", "PaymentSettled", "PaymentRefunded")) {
             String json = "{\"eventId\":\"" + eventId + "\",\"eventType\":\"" + type + "\",\"orderId\":\"" + orderId + "\"}";
 
             assertThatThrownBy(() -> parser.parse(json)).isInstanceOf(MalformedEventException.class).hasMessageContaining("amount");

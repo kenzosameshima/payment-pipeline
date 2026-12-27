@@ -70,7 +70,8 @@ public class OrderSaga {
 
     private static final int MAX_REASON_LENGTH = 500;
 
-    /** The payment service's word for a payment whose money was taken. */
+    /** The payment service's words for a payment whose money is only held, and for one whose money was taken. */
+    private static final String AUTHORIZED = "AUTHORIZED";
     private static final String SETTLED = "SETTLED";
 
     private final OrderRepository orders;
@@ -116,6 +117,8 @@ public class OrderSaga {
             case PAYMENT_SETTLEMENT_REJECTED -> paymentSettlementRejected(order, event, now);
             case PAYMENT_VOIDED -> paymentVoided(order);
             case PAYMENT_VOID_REJECTED -> paymentVoidRejected(order, event);
+            case PAYMENT_REFUNDED -> paymentRefunded(order, event);
+            case PAYMENT_REFUND_REJECTED -> paymentRefundRejected(order, event);
             case STOCK_RELEASED -> stockReleased(order);
         };
 
@@ -135,7 +138,7 @@ public class OrderSaga {
         order.setPaymentId(event.paymentId());
         if (!isForTheOrdersAmount(order, event)) {
             startCancelling(order, "The payment was authorized for " + money(event.amount(), event.currency())
-                    + ", but the order is for " + money(order.amount(), order.currency()), true, false, now);
+                    + ", but the order is for " + money(order.amount(), order.currency()), false, now);
             return true;
         }
         waitFor(order, OrderStatus.AWAITING_STOCK, properties.timeouts().stock(), now);
@@ -166,7 +169,7 @@ public class OrderSaga {
             return false;
         }
         // Nothing is held, so only the payment authorization needs undoing.
-        startCancelling(order, event.reason() == null ? "Stock could not be reserved" : event.reason(), true, false, now);
+        startCancelling(order, event.reason() == null ? "Stock could not be reserved" : event.reason(), false, now);
         return true;
     }
 
@@ -203,7 +206,7 @@ public class OrderSaga {
             return false;
         }
         String why = event.reason() == null ? "unknown reason" : event.reason();
-        startCancelling(order, "The payment could not be settled: " + why, true, true, now);
+        startCancelling(order, "The payment could not be settled: " + why, true, now);
         return true;
     }
 
@@ -214,6 +217,38 @@ public class OrderSaga {
         }
         order.setVoidPaymentPending(false);
         resolveIfDone(order);
+        return true;
+    }
+
+    private boolean paymentRefunded(Order order, SagaEvent event) {
+        if (!cancelling(order) || !order.refundPaymentPending()) {
+            return false;
+        }
+        if (!isTheOrdersPayment(order, event)) {
+            needsAttention(order, "Payment " + event.paymentId() + " was refunded for " + money(event.amount(), event.currency())
+                    + ", but the order expects payment " + order.paymentId() + " of " + money(order.amount(), order.currency()));
+            return true;
+        }
+        order.setRefundPaymentPending(false);
+        order.setPaymentTaken(true);
+        resolveIfDone(order);
+        return true;
+    }
+
+    private boolean paymentRefundRejected(Order order, SagaEvent event) {
+        if (!cancelling(order) || !order.refundPaymentPending()) {
+            return false;
+        }
+        String why = event.reason() == null ? "unknown reason" : event.reason();
+        if (AUTHORIZED.equals(event.paymentStatus())) {
+            // Confirmed by hand before the settlement was answered: it can still take the money, so it needs a void, not a refund.
+            order.setRefundPaymentPending(false);
+            order.setVoidPaymentPending(true);
+            order.setPaymentTaken(false);
+            needsAttention(order, "The payment could not be refunded because it is not settled, and must be voided: " + why);
+        } else {
+            needsAttention(order, "The payment could not be refunded: " + why);
+        }
         return true;
     }
 
@@ -262,8 +297,8 @@ public class OrderSaga {
         switch (order.status()) {
             // Not retried: whether the participant did the step or not is unknown, so undo it. The commands of one
             // order are applied in the order they were sent, so the undoing follows the step it undoes.
-            case AWAITING_PAYMENT -> startCancelling(order, "Payment authorization timed out", true, false, now);
-            case AWAITING_STOCK -> startCancelling(order, "Stock reservation timed out", true, true, now);
+            case AWAITING_PAYMENT -> startCancelling(order, "Payment authorization timed out", false, now);
+            case AWAITING_STOCK -> startCancelling(order, "Stock reservation timed out", true, now);
             // Retried: the settlement may have happened, so it is asked again, never undone.
             case AWAITING_SETTLEMENT -> {
                 if (exhausted(order)) {
@@ -302,7 +337,7 @@ public class OrderSaga {
     @Transactional
     public void retry(UUID orderId, String operator, String note) {
         OffsetDateTime now = MessagingTime.now();
-        Order order = lockForIntervention(orderId);
+        Order order = lockNeedingAttention(orderId);
         if (compensationPending(order)) {
             waitFor(order, OrderStatus.CANCELLING, properties.timeouts().compensation(), now);
             sendPendingCompensations(order);
@@ -310,7 +345,7 @@ public class OrderSaga {
             waitFor(order, OrderStatus.AWAITING_SETTLEMENT, properties.timeouts().settlement(), now);
             commands.settlePayment(order);
         }
-        saveIntervention(order, Intervention.Action.RETRY, operator, note, now);
+        saveIntervention(order, OrderStatus.NEEDS_ATTENTION, Intervention.Action.RETRY, operator, note, now);
     }
 
     /**
@@ -332,7 +367,7 @@ public class OrderSaga {
     @Transactional
     public void resolve(UUID orderId, OrderStatus status, String operator, String note) {
         OffsetDateTime now = MessagingTime.now();
-        Order order = lockForIntervention(orderId);
+        Order order = lockNeedingAttention(orderId);
         switch (status) {
             case CONFIRMED -> {
                 if (compensationPending(order)) {
@@ -347,17 +382,60 @@ public class OrderSaga {
                     commands.releaseStock(order);
                     finish(order, OrderStatus.CANCELLED);
                 } else {
-                    startCancelling(order, order.failureReason() + "; Cancelled by an operator", true, true, now);
+                    startCancelling(order, joined(order.failureReason(), "Cancelled by an operator"), true, now);
                 }
             }
             default -> throw new IllegalArgumentException("An order cannot be resolved as " + status);
         }
-        saveIntervention(order, Intervention.Action.RESOLVE, operator, note, now);
+        saveIntervention(order, OrderStatus.NEEDS_ATTENTION, Intervention.Action.RESOLVE, operator, note, now);
+    }
+
+    /**
+     * Gives the money and the stock back, for an order whose money was taken. A refund is a compensation like the others: it is
+     * sent again until it is answered, and the order is CANCELLED once both are confirmed.
+     *
+     * @throws InterventionRefusedException if there is no money to give back, or nobody knows
+     */
+    @Transactional
+    public void refund(UUID orderId, String operator, String note) {
+        OffsetDateTime now = MessagingTime.now();
+        Order order = lock(orderId);
+        OrderStatus before = order.status();
+        requireMoneyToRefund(order);
+        order.setVoidPaymentPending(false);
+        order.setRefundPaymentPending(true);
+        startUndoing(order, joined(order.failureReason(), "Refunded by an operator"), true, now);
+        saveIntervention(order, before, Intervention.Action.REFUND, operator, note, now);
+    }
+
+    private static void requireMoneyToRefund(Order order) {
+        if (order.status() == OrderStatus.CONFIRMED) {
+            return;
+        }
+        if (order.status() != OrderStatus.NEEDS_ATTENTION) {
+            throw new InterventionRefusedException("The order is " + order.status() + "; only a CONFIRMED order, or one in NEEDS_ATTENTION whose payment was taken, can be refunded");
+        }
+        if (order.refundPaymentPending()) {
+            throw new InterventionRefusedException("A refund was already asked for and is not confirmed; retry the order to ask again");
+        }
+        if (order.releaseStockPending() && !order.voidPaymentPending()) {
+            // Only the stock is missing, so the payment was undone before.
+            throw new InterventionRefusedException(order.paymentTaken()
+                    ? "The payment was already refunded; still pending: " + pending(order)
+                    : "The payment was voided, so there is nothing to refund; still pending: " + pending(order));
+        }
+        if (!order.paymentTaken()) {
+            throw new InterventionRefusedException("It is not known that the payment was taken, so it cannot be refunded; retry the order or resolve it as CANCELLED, and the answer will tell");
+        }
     }
 
     /** The lock is what makes two operators, or an operator and a late event, take turns: the second sees what the first did. */
-    private Order lockForIntervention(UUID orderId) {
-        Order order = orders.lockById(orderId).orElseThrow(() -> new OrderNotFoundException(orderId));
+    private Order lock(UUID orderId) {
+        return orders.lockById(orderId).orElseThrow(() -> new OrderNotFoundException(orderId));
+    }
+
+    private Order lockNeedingAttention(UUID orderId) {
+        Order order = lock(orderId);
         if (order.status() != OrderStatus.NEEDS_ATTENTION) {
             throw new InterventionRefusedException("The order is " + order.status() + "; only an order in NEEDS_ATTENTION can be retried or resolved");
         }
@@ -365,10 +443,10 @@ public class OrderSaga {
     }
 
     /** The record commits with the change, so neither exists without the other. */
-    private void saveIntervention(Order order, Intervention.Action action, String operator, String note, OffsetDateTime now) {
+    private void saveIntervention(Order order, OrderStatus before, Intervention.Action action, String operator, String note, OffsetDateTime now) {
         order.setUpdatedAt(now);
         orders.update(order);
-        interventions.add(order.id(), new Intervention(action, operator, note, OrderStatus.NEEDS_ATTENTION, order.status(), now));
+        interventions.add(order.id(), new Intervention(action, operator, note, before, order.status(), now));
         log.info("Order {} is {} after {} by an operator", order.id(), order.status(), action);
     }
 
@@ -381,21 +459,29 @@ public class OrderSaga {
         metrics.transitioned(status);
     }
 
-    private void startCancelling(Order order, String reason, boolean voidPayment, boolean releaseStock, OffsetDateTime now) {
+    /** Undoes the steps taken so far. The payment always has to be voided; without a reservation there is no stock to release. */
+    private void startCancelling(Order order, String reason, boolean releaseStock, OffsetDateTime now) {
+        order.setVoidPaymentPending(true);
+        startUndoing(order, reason, releaseStock, now);
+    }
+
+    private void startUndoing(Order order, String reason, boolean releaseStock, OffsetDateTime now) {
         order.setFailureReason(limit(reason));
-        order.setVoidPaymentPending(voidPayment);
         order.setReleaseStockPending(releaseStock);
         waitFor(order, OrderStatus.CANCELLING, properties.timeouts().compensation(), now);
         sendPendingCompensations(order);
     }
 
     private static boolean compensationPending(Order order) {
-        return order.voidPaymentPending() || order.releaseStockPending();
+        return order.voidPaymentPending() || order.refundPaymentPending() || order.releaseStockPending();
     }
 
     private void sendPendingCompensations(Order order) {
         if (order.voidPaymentPending()) {
             commands.voidPayment(order);
+        }
+        if (order.refundPaymentPending()) {
+            commands.refundPayment(order);
         }
         if (order.releaseStockPending()) {
             commands.releaseStock(order);
@@ -437,10 +523,7 @@ public class OrderSaga {
     }
 
     private void needsAttention(Order order, String reason) {
-        String earlier = order.failureReason();
-        // After an operator's retry the same thing can go wrong again; saying it once is enough.
-        boolean known = earlier != null && earlier.contains(reason);
-        order.setFailureReason(known ? earlier : limit(earlier == null ? reason : earlier + "; " + reason));
+        order.setFailureReason(joined(order.failureReason(), reason));
         order.setStatus(OrderStatus.NEEDS_ATTENTION);
         order.setDeadlineAt(null);
         metrics.transitioned(OrderStatus.NEEDS_ATTENTION);
@@ -461,13 +544,36 @@ public class OrderSaga {
         if (order.voidPaymentPending()) {
             pending.append("payment void");
         }
+        if (order.refundPaymentPending()) {
+            pending.append("payment refund");
+        }
         if (order.releaseStockPending()) {
             pending.append(pending.isEmpty() ? "" : ", ").append("stock release");
         }
         return pending.toString();
     }
 
+    /**
+     * Both reasons, each shortened if they do not fit: how it began, and what a person has to know now. After an operator's
+     * retry the same thing can go wrong again; saying it once is enough.
+     */
+    private static String joined(String earlier, String added) {
+        if (earlier == null) {
+            return limit(added);
+        }
+        String shortened = limit(added, MAX_REASON_LENGTH / 2);
+        if (earlier.contains(added) || earlier.contains(shortened)) {
+            return earlier;
+        }
+        String both = earlier + "; " + added;
+        return both.length() <= MAX_REASON_LENGTH ? both : limit(earlier, MAX_REASON_LENGTH - 2 - shortened.length()) + "; " + shortened;
+    }
+
     private static String limit(String reason) {
-        return reason.length() <= MAX_REASON_LENGTH ? reason : reason.substring(0, MAX_REASON_LENGTH - 1) + "…";
+        return limit(reason, MAX_REASON_LENGTH);
+    }
+
+    private static String limit(String reason, int length) {
+        return reason.length() <= length ? reason : reason.substring(0, length - 1) + "…";
     }
 }

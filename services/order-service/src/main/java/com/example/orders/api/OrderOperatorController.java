@@ -20,8 +20,8 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * What a person does about the orders the saga has given up on (NEEDS_ATTENTION), and the export of all orders. For operators
- * only: see AccessConfig.
+ * What a person does about the orders the saga has given up on (NEEDS_ATTENTION), the refund of a paid one, and the export of
+ * all orders. For operators only: see AccessConfig.
  */
 @RestController
 @RequestMapping("/api/v1/orders")
@@ -49,6 +49,16 @@ public class OrderOperatorController {
     @PostMapping("/{id}/resolve")
     public OrderResponse resolve(Caller caller, @PathVariable UUID id, @Valid @RequestBody ResolveRequest request) {
         saga.resolve(id, OrderStatus.valueOf(request.status()), caller.subject(), request.note());
+        return orders.get(caller, id);
+    }
+
+    /**
+     * Gives the customer the money back and takes the stock back. The answer is the order as it is now: CANCELLING until both
+     * are confirmed.
+     */
+    @PostMapping("/{id}/refund")
+    public OrderResponse refund(Caller caller, @PathVariable UUID id, @Valid @RequestBody RefundRequest request) {
+        saga.refund(id, caller.subject(), request.note());
         return orders.get(caller, id);
     }
 
