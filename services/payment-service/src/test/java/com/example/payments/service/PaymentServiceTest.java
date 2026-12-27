@@ -1,7 +1,5 @@
 package com.example.payments.service;
 
-import com.example.messaging.outbox.OutboxRepository;
-import com.example.messaging.outbox.OutboxWriter;
 import com.example.payments.api.dto.AuthorizePaymentRequest;
 import com.example.payments.api.dto.CreatePaymentRequest;
 import com.example.payments.api.dto.PaymentResponse;
@@ -11,17 +9,10 @@ import com.example.payments.repository.IdempotencyRecordRepository;
 import com.example.payments.repository.PaymentRepository;
 import com.example.payments.service.exception.InvalidPaymentStateException;
 import com.example.payments.service.exception.PaymentNotFoundException;
-import com.example.payments.config.JacksonConfig;
-import com.example.payments.config.PaymentConfig;
-import com.example.payments.events.PaymentEvents;
 import com.example.payments.support.PostgresTestConfig;
-import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
-import org.springframework.boot.autoconfigure.jdbc.JdbcClientAutoConfiguration;
-import org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabase;
-import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
+import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 
 import java.math.BigDecimal;
@@ -31,12 +22,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
-@DataJpaTest
-@AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
-@Import({PostgresTestConfig.class, PaymentService.class, IdempotencyService.class, PaymentMapper.class,
-        PaymentMetrics.class, SimpleMeterRegistry.class, PaymentLifecycle.class, PaymentEvents.class, OutboxWriter.class, OutboxRepository.class,
-        JacksonConfig.class, PaymentConfig.class})
-@ImportAutoConfiguration(JdbcClientAutoConfiguration.class)
+/** Not a slice test in one transaction: the service commits its request before it calls the payment provider. */
+@SpringBootTest(properties = {"outbox.relay.enabled=false", "spring.kafka.listener.auto-startup=false"})
+@Import(PostgresTestConfig.class)
 class PaymentServiceTest {
 
     @Autowired
