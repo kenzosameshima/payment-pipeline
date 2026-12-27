@@ -164,6 +164,22 @@ class ReconciliationTest {
         assertThat(errors()).contains(PAYMENTS);
     }
 
+    /** A ledger that does not say what was given back must not be read as having given back nothing. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "\"refundedAmount\" | \"refunded\"",
+            "\"0.0000\"         | null",
+            "\"0.0000\"         | 0",
+            "\"0.0000\"         | \"nothing\""})
+    void aLedgerEntryWithoutWhatWasRefundedIsTwo(String field, String broken) {
+        String entry = entry("P1", LONG_AGO);
+        assertThat(entry).contains(field);
+        sources.put(ENTRIES, "P1", entry.replace(field, broken));
+
+        assertThat(run()).isEqualTo(2);
+        assertThat(errors()).contains(ENTRIES).contains("refundedAmount");
+    }
+
     @Test
     void aSourceThatRepeatsItselfDoesNotKeepItBusyForEver() {
         sources.answer(PAYMENTS, 200, "[" + payment("P1", null, "CREATED", LONG_AGO) + "]");
@@ -302,7 +318,7 @@ class ReconciliationTest {
     }
 
     private static String entry(String paymentId, String recordedAt) {
-        return "{\"paymentId\":\"" + paymentId + "\",\"amount\":\"10.0000\",\"currency\":\"USD\",\"recordedAt\":\"" + recordedAt + "\"}";
+        return "{\"paymentId\":\"" + paymentId + "\",\"amount\":\"10.0000\",\"currency\":\"USD\",\"refundedAmount\":\"0.0000\",\"recordedAt\":\"" + recordedAt + "\"}";
     }
 
     private static String balance(String total, long entries, String entriesTotal, long entriesCount) {

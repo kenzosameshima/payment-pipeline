@@ -323,6 +323,80 @@ class ComparisonTest {
         }
 
         @Test
+        void aRefundedPaymentKeepsItsEntry() {
+            payment(null, PaymentStatus.REFUNDED, "10", "USD", LONG_AGO);
+            refundedEntry("10.00", "10.000", "USD", LONG_AGO);
+
+            assertThat(compare().disagreements()).extracting(Finding::code).doesNotContain(Code.LEDGER_ENTRY_NOT_SETTLED,
+                    Code.SETTLED_NOT_IN_LEDGER, Code.LEDGER_AMOUNT_MISMATCH, Code.REFUND_NOT_IN_LEDGER, Code.LEDGER_REFUND_MISMATCH);
+        }
+
+        @Test
+        void aRefundedPaymentHasToBeInTheLedger() {
+            payment(null, PaymentStatus.REFUNDED, "10", "USD", LONG_AGO);
+
+            assertThat(compare().disagreements()).filteredOn(finding -> finding.code() == Code.SETTLED_NOT_IN_LEDGER)
+                    .extracting(Finding::sentence).containsExactly("The payment is REFUNDED, but the ledger has no entry for it.");
+        }
+
+        @Test
+        void theLedgerHasTheAmountThatWasRefundedLater() {
+            payment(null, PaymentStatus.REFUNDED, "10", "USD", LONG_AGO);
+            refundedEntry("10.01", "10", "USD", LONG_AGO);
+
+            assertThat(compare().disagreements()).extracting(Finding::code).contains(Code.LEDGER_AMOUNT_MISMATCH);
+        }
+
+        @Test
+        void theLedgerHasTheRefund() {
+            payment(null, PaymentStatus.REFUNDED, "10", "USD", LONG_AGO);
+            refundedEntry("10", "0.0000", "USD", LONG_AGO);
+
+            assertThat(compare().disagreements()).filteredOn(finding -> finding.code() == Code.REFUND_NOT_IN_LEDGER)
+                    .extracting(Finding::sentence).containsExactly("The payment is REFUNDED, but the ledger has nothing refunded.");
+        }
+
+        @Test
+        void theEventOfARefundIsStillOnItsWay() {
+            payment(null, PaymentStatus.REFUNDED, "10", "USD", JUST_NOW);
+            refundedEntry("10", "0.0000", "USD", LONG_AGO);
+
+            assertThat(compare().inFlight()).extracting(Finding::code).contains(Code.REFUND_NOT_IN_LEDGER);
+            assertThat(compare().disagreements()).extracting(Finding::code).doesNotContain(Code.REFUND_NOT_IN_LEDGER);
+        }
+
+        @Test
+        void theLedgerHasTheWholeAmountRefunded() {
+            payment(null, PaymentStatus.REFUNDED, "10", "USD", LONG_AGO);
+            refundedEntry("10", "9.99", "USD", LONG_AGO);
+
+            assertThat(compare().disagreements()).filteredOn(finding -> finding.code() == Code.LEDGER_REFUND_MISMATCH)
+                    .extracting(Finding::sentence)
+                    .containsExactly("The payment of 10 USD is REFUNDED, but the ledger has 9.99 USD refunded.");
+        }
+
+        @Test
+        void theLedgerHasNotGivenBackASettledPayment() {
+            payment(null, PaymentStatus.SETTLED, "10", "USD", LONG_AGO);
+            provider(ProviderStatus.CAPTURED, "10", "USD", 1);
+            refundedEntry("10", "10", "USD", LONG_AGO);
+
+            assertDisagreements(Code.LEDGER_REFUND_NOT_REFUNDED);
+            assertThat(compare().disagreements().getFirst().sentence())
+                    .isEqualTo("The payment is SETTLED, but the ledger has 10 USD refunded.");
+        }
+
+        /** The payment may have been read before it was refunded, and the ledger afterwards. */
+        @Test
+        void aRefundThatWasJustRecordedIsInFlight() {
+            payment(null, PaymentStatus.SETTLED, "10", "USD", LONG_AGO);
+            provider(ProviderStatus.CAPTURED, "10", "USD", 1);
+            refundedEntry("10", "10", "USD", JUST_NOW);
+
+            assertInFlight(Code.LEDGER_REFUND_NOT_REFUNDED);
+        }
+
+        @Test
         void aBalanceHasTheTotalOfItsEntries() {
             balances.add(new Balance("EUR", new BigDecimal("5"), 1, new BigDecimal("5.0000"), 1));
             balances.add(new Balance("USD", new BigDecimal("11"), 1, new BigDecimal("10"), 1));
@@ -362,7 +436,7 @@ class ComparisonTest {
         }
 
         @ParameterizedTest
-        @EnumSource(value = PaymentStatus.class, names = "SETTLED", mode = EnumSource.Mode.EXCLUDE)
+        @EnumSource(value = PaymentStatus.class, names = {"SETTLED", "REFUNDED"}, mode = EnumSource.Mode.EXCLUDE)
         void capturedMoneyHasToBeSettledHere(PaymentStatus status) {
             payment(null, status, "10", "USD", LONG_AGO);
             provider(ProviderStatus.CAPTURED, "10", "USD", 1);
@@ -491,7 +565,11 @@ class ComparisonTest {
     }
 
     private void entry(String amount, String currency, Instant recordedAt) {
-        entries.add(new LedgerEntry("P1", money(amount, currency), recordedAt));
+        refundedEntry(amount, "0.0000", currency, recordedAt);
+    }
+
+    private void refundedEntry(String amount, String refunded, String currency, Instant recordedAt) {
+        entries.add(new LedgerEntry("P1", money(amount, currency), new BigDecimal(refunded), recordedAt));
     }
 
     private void provider(ProviderStatus status, String amount, String currency, long captures) {

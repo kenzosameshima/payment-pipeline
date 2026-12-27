@@ -90,7 +90,7 @@ final class Sources implements AutoCloseable {
     }
 
     private static LedgerEntry entry(JsonNode node) {
-        return new LedgerEntry(text(node, "paymentId"), money(node), time(node, "recordedAt"));
+        return new LedgerEntry(text(node, "paymentId"), money(node), amount(node, "refundedAmount"), time(node, "recordedAt"));
     }
 
     private static Balance balance(JsonNode node) {

@@ -21,6 +21,9 @@ record Finding(Code code, String orderId, String paymentId, String sentence) {
         SETTLED_NOT_IN_LEDGER,
         LEDGER_AMOUNT_MISMATCH,
         LEDGER_ENTRY_NOT_SETTLED,
+        REFUND_NOT_IN_LEDGER,
+        LEDGER_REFUND_MISMATCH,
+        LEDGER_REFUND_NOT_REFUNDED,
         LEDGER_BALANCE_MISMATCH,
 
         SETTLED_NOT_CAPTURED,

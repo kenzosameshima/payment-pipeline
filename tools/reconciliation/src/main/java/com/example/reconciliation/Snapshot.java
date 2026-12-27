@@ -51,7 +51,12 @@ record Snapshot(List<Order> orders, List<Payment> payments, List<LedgerEntry> en
     record Payment(String id, String orderId, PaymentStatus status, Money money, Instant updatedAt) {
     }
 
-    record LedgerEntry(String paymentId, Money money, Instant recordedAt) {
+    /**
+     * @param money    what was settled
+     * @param refunded what was given back of it, in the same currency
+     * @param recordedAt when the entry last changed
+     */
+    record LedgerEntry(String paymentId, Money money, BigDecimal refunded, Instant recordedAt) {
     }
 
     /** A balance and what its entries add up to, read by the ledger at one moment. */
