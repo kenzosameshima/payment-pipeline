@@ -9,6 +9,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.util.List;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -67,6 +68,43 @@ class ProviderSimulatorTest {
 
         assertThat(authorize("a", "10.00").statusCode()).isEqualTo(503);
         assertThat(send("GET", "/v1/payments/" + paymentId, null, "").statusCode()).isEqualTo(404);
+    }
+
+    @Test
+    void listsWhatItHoldsInPagesOrderedById() throws Exception {
+        for (String id : List.of("c", "a", "d", "b")) {
+            send("POST", "/v1/authorizations", "key " + id, "{\"paymentId\":\"" + id + "\",\"amount\":\"10.00\",\"currency\":\"USD\"}");
+        }
+
+        assertThat(ids("?limit=3")).containsExactly("a", "b", "c");
+        assertThat(ids("?after=c&limit=3")).containsExactly("d");
+        assertThat(ids("?after=d&limit=3")).as("the end").isEmpty();
+        assertThat(ids("")).as("without a limit").containsExactly("a", "b", "c", "d");
+        assertThat(ids("?after=bb")).as("after an id that is not there").containsExactly("c", "d");
+    }
+
+    @Test
+    void listsTheSameFieldsAsForOnePayment() throws Exception {
+        authorize("a", "10.00");
+        post("captures", "c");
+
+        assertThat(list("").body()).isEqualTo("[" + send("GET", "/v1/payments/" + paymentId, null, "").body() + "]");
+    }
+
+    @Test
+    void refusesALimitThatIsOutOfRange() throws Exception {
+        for (String limit : List.of("0", "-1", "501", "many")) {
+            assertThat(list("?limit=" + limit).statusCode()).as(limit).isEqualTo(400);
+        }
+        assertThat(list("?limit=500").statusCode()).isEqualTo(200);
+    }
+
+    private HttpResponse<String> list(String query) throws Exception {
+        return send("GET", "/v1/payments" + query, null, "");
+    }
+
+    private List<String> ids(String query) throws Exception {
+        return JsonPath.read(list(query).body(), "$[*].paymentId");
     }
 
     private HttpResponse<String> authorize(String key, String amount) throws Exception {
