@@ -44,6 +44,11 @@ public class PaymentMetrics {
         registry.counter("payments.commands", "outcome", outcome).increment();
     }
 
+    /** One call to the payment provider ended: approved, refused or no_answer. */
+    public void providerCalled(String kind, String outcome) {
+        registry.counter("payments.provider.calls", "kind", kind, "outcome", outcome).increment();
+    }
+
     public void paymentTransitioned(PaymentStatus newStatus) {
         afterCommit(() -> registry.counter(TRANSITIONS, "status", newStatus.name()).increment());
     }

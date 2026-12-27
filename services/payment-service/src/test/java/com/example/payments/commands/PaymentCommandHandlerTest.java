@@ -2,6 +2,7 @@ package com.example.payments.commands;
 
 import com.example.messaging.outbox.OutboxWriter;
 import com.example.payments.commands.PaymentCommandHandler.Outcome;
+import com.example.payments.provider.ProviderWorker;
 import com.example.payments.support.Commands;
 import com.example.payments.support.PostgresTestConfig;
 import com.jayway.jsonpath.JsonPath;
@@ -33,12 +34,16 @@ import static org.mockito.Mockito.doThrow;
  * The command handler against a real PostgreSQL, with the relay and the Kafka listener off so every row stays
  * where it can be inspected. Tests share the database, so each uses its own order id.
  */
-@SpringBootTest(properties = {"outbox.relay.enabled=false", "spring.kafka.listener.auto-startup=false"})
+@SpringBootTest(properties = {"outbox.relay.enabled=false", "spring.kafka.listener.auto-startup=false",
+        "payments.provider.worker.enabled=false"})
 @Import(PostgresTestConfig.class)
 class PaymentCommandHandlerTest {
 
     @Autowired
     private PaymentCommandHandler handler;
+
+    @Autowired
+    private ProviderWorker worker;
 
     @Autowired
     private JdbcTemplate jdbc;
@@ -52,7 +57,7 @@ class PaymentCommandHandlerTest {
     void authorizesAPaymentForTheOrder() {
         UUID orderId = UUID.randomUUID();
 
-        assertThat(handler.handle(Commands.authorize(orderId, "125.50", "USD"))).isEqualTo(Outcome.AUTHORIZED);
+        assertThat(handle(Commands.authorize(orderId, "125.50", "USD"))).isEqualTo(Outcome.REQUESTED);
 
         Map<String, Object> payment = paymentOf(orderId);
         assertThat(payment.get("status")).isEqualTo("AUTHORIZED");
@@ -66,14 +71,14 @@ class PaymentCommandHandlerTest {
     void authorizesAnAmountExactlyAtTheLimit() {
         UUID orderId = UUID.randomUUID();
 
-        assertThat(handler.handle(Commands.authorize(orderId, "10000.00", "USD"))).isEqualTo(Outcome.AUTHORIZED);
+        assertThat(handle(Commands.authorize(orderId, "10000.00", "USD"))).isEqualTo(Outcome.REQUESTED);
     }
 
     @Test
     void declinesAnAmountOverTheLimitAndSaysWhy() {
         UUID orderId = UUID.randomUUID();
 
-        assertThat(handler.handle(Commands.authorize(orderId, "10000.01", "USD"))).isEqualTo(Outcome.DECLINED);
+        assertThat(handle(Commands.authorize(orderId, "10000.01", "USD"))).isEqualTo(Outcome.DECLINED);
 
         Map<String, Object> payment = paymentOf(orderId);
         assertThat(payment.get("status")).isEqualTo("DECLINED");
@@ -86,7 +91,7 @@ class PaymentCommandHandlerTest {
     @Test
     void eventsWithoutAReasonCarryNoReasonField() {
         UUID orderId = UUID.randomUUID();
-        handler.handle(Commands.authorize(orderId, "10", "USD"));
+        handle(Commands.authorize(orderId, "10", "USD"));
 
         assertThat(lastEvent(orderId)).doesNotContain("reason");
     }
@@ -98,10 +103,10 @@ class PaymentCommandHandlerTest {
         UUID orderId = UUID.randomUUID();
         PaymentCommand command = Commands.authorize(orderId, "50", "EUR");
 
-        Outcome first = handler.handle(command);
-        Outcome second = handler.handle(command);
+        Outcome first = handle(command);
+        Outcome second = handle(command);
 
-        assertThat(List.of(first, second)).containsExactly(Outcome.AUTHORIZED, Outcome.DUPLICATE);
+        assertThat(List.of(first, second)).containsExactly(Outcome.REQUESTED, Outcome.DUPLICATE);
         assertThat(paymentCount(orderId)).isEqualTo(1);
         assertThat(eventTypes(orderId)).containsExactly("PaymentCreated", "PaymentAuthorized");
     }
@@ -109,9 +114,9 @@ class PaymentCommandHandlerTest {
     @Test
     void aSecondAuthorizationForTheSameOrderIsIgnored() {
         UUID orderId = UUID.randomUUID();
-        handler.handle(Commands.authorize(orderId, "50", "EUR"));
+        handle(Commands.authorize(orderId, "50", "EUR"));
 
-        Outcome outcome = handler.handle(Commands.authorize(orderId, "50", "EUR"));
+        Outcome outcome = handle(Commands.authorize(orderId, "50", "EUR"));
 
         assertThat(outcome).as("a different command id, but the order already has its payment").isEqualTo(Outcome.ALREADY_DONE);
         assertThat(paymentCount(orderId)).isEqualTo(1);
@@ -122,9 +127,9 @@ class PaymentCommandHandlerTest {
         UUID orderId = UUID.randomUUID();
         PaymentCommand command = Commands.authorize(orderId, "75", "USD");
 
-        List<Outcome> outcomes = inParallel(20, () -> handler.handle(command));
+        List<Outcome> outcomes = inParallel(20, () -> handle(command));
 
-        assertThat(outcomes).filteredOn(o -> o == Outcome.AUTHORIZED).as("exactly one consumer applies it").hasSize(1);
+        assertThat(outcomes).filteredOn(o -> o == Outcome.REQUESTED).as("exactly one consumer applies it").hasSize(1);
         assertThat(outcomes).filteredOn(o -> o == Outcome.DUPLICATE).hasSize(19);
         assertThat(paymentCount(orderId)).isEqualTo(1);
         assertThat(eventTypes(orderId)).containsExactly("PaymentCreated", "PaymentAuthorized");
@@ -139,10 +144,10 @@ class PaymentCommandHandlerTest {
         doThrow(new IllegalStateException("outbox unavailable")).doCallRealMethod()
                 .when(spy).record(any(), any(), any(), any(), any());
 
-        assertThatThrownBy(() -> handler.handle(command)).hasMessageContaining("outbox unavailable");
+        assertThatThrownBy(() -> handle(command)).hasMessageContaining("outbox unavailable");
 
         assertThat(paymentCount(orderId)).as("nothing was left behind by the failed attempt").isZero();
-        assertThat(handler.handle(command)).as("the claim rolled back with it").isEqualTo(Outcome.AUTHORIZED);
+        assertThat(handle(command)).as("the claim rolled back with it").isEqualTo(Outcome.REQUESTED);
         assertThat(eventTypes(orderId)).containsExactly("PaymentCreated", "PaymentAuthorized");
     }
 
@@ -152,7 +157,7 @@ class PaymentCommandHandlerTest {
     void settlesAnAuthorizedPayment() {
         UUID orderId = authorized();
 
-        assertThat(handler.handle(Commands.settle(orderId))).isEqualTo(Outcome.SETTLED);
+        assertThat(handle(Commands.settle(orderId))).isEqualTo(Outcome.REQUESTED);
 
         assertThat(paymentOf(orderId).get("status")).isEqualTo("SETTLED");
         assertThat(eventTypes(orderId)).containsExactly("PaymentCreated", "PaymentAuthorized", "PaymentSettled");
@@ -161,9 +166,9 @@ class PaymentCommandHandlerTest {
     @Test
     void settlingAnAlreadySettledPaymentChangesNothingButAcknowledgesAgain() {
         UUID orderId = authorized();
-        handler.handle(Commands.settle(orderId));
+        handle(Commands.settle(orderId));
 
-        Outcome outcome = handler.handle(Commands.settle(orderId));
+        Outcome outcome = handle(Commands.settle(orderId));
 
         assertThat(outcome).isEqualTo(Outcome.ALREADY_DONE);
         assertThat(paymentOf(orderId).get("status")).isEqualTo("SETTLED");
@@ -174,9 +179,9 @@ class PaymentCommandHandlerTest {
     @Test
     void refusesToSettleAVoidedPaymentAndSaysSo() {
         UUID orderId = authorized();
-        handler.handle(Commands.voidPayment(orderId));
+        handle(Commands.voidPayment(orderId));
 
-        Outcome outcome = handler.handle(Commands.settle(orderId));
+        Outcome outcome = handle(Commands.settle(orderId));
 
         assertThat(outcome).isEqualTo(Outcome.REJECTED);
         assertThat(paymentOf(orderId).get("status")).as("the state is untouched").isEqualTo("VOIDED");
@@ -187,9 +192,9 @@ class PaymentCommandHandlerTest {
     @Test
     void refusesToSettleADeclinedPayment() {
         UUID orderId = UUID.randomUUID();
-        handler.handle(Commands.authorize(orderId, "99999", "USD"));
+        handle(Commands.authorize(orderId, "99999", "USD"));
 
-        assertThat(handler.handle(Commands.settle(orderId))).isEqualTo(Outcome.REJECTED);
+        assertThat(handle(Commands.settle(orderId))).isEqualTo(Outcome.REJECTED);
         assertThat(paymentOf(orderId).get("status")).isEqualTo("DECLINED");
     }
 
@@ -199,7 +204,7 @@ class PaymentCommandHandlerTest {
     void voidsAnAuthorizedPayment() {
         UUID orderId = authorized();
 
-        assertThat(handler.handle(Commands.voidPayment(orderId))).isEqualTo(Outcome.VOIDED);
+        assertThat(handle(Commands.voidPayment(orderId))).isEqualTo(Outcome.REQUESTED);
 
         Map<String, Object> payment = paymentOf(orderId);
         assertThat(payment.get("status")).isEqualTo("VOIDED");
@@ -210,12 +215,12 @@ class PaymentCommandHandlerTest {
     @Test
     void voidingAnAlreadyVoidedOrDeclinedPaymentChangesNothingButAcknowledgesAgain() {
         UUID voided = authorized();
-        handler.handle(Commands.voidPayment(voided));
+        handle(Commands.voidPayment(voided));
         UUID declined = UUID.randomUUID();
-        handler.handle(Commands.authorize(declined, "99999", "USD"));
+        handle(Commands.authorize(declined, "99999", "USD"));
 
-        assertThat(handler.handle(Commands.voidPayment(voided))).isEqualTo(Outcome.ALREADY_DONE);
-        assertThat(handler.handle(Commands.voidPayment(declined))).isEqualTo(Outcome.ALREADY_DONE);
+        assertThat(handle(Commands.voidPayment(voided))).isEqualTo(Outcome.ALREADY_DONE);
+        assertThat(handle(Commands.voidPayment(declined))).isEqualTo(Outcome.ALREADY_DONE);
 
         assertThat(paymentOf(voided).get("status")).isEqualTo("VOIDED");
         assertThat(eventTypes(voided)).containsExactly("PaymentCreated", "PaymentAuthorized", "PaymentVoided", "PaymentVoided");
@@ -228,9 +233,9 @@ class PaymentCommandHandlerTest {
     @Test
     void refusesToVoidASettledPaymentAndSaysSo() {
         UUID orderId = authorized();
-        handler.handle(Commands.settle(orderId));
+        handle(Commands.settle(orderId));
 
-        Outcome outcome = handler.handle(Commands.voidPayment(orderId));
+        Outcome outcome = handle(Commands.voidPayment(orderId));
 
         assertThat(outcome).isEqualTo(Outcome.REJECTED);
         assertThat(paymentOf(orderId).get("status")).as("money already moved: the state is untouched").isEqualTo("SETTLED");
@@ -244,7 +249,7 @@ class PaymentCommandHandlerTest {
     void settlingAnOrderWithoutAPaymentChangesNothing() {
         UUID orderId = UUID.randomUUID();
 
-        assertThat(handler.handle(Commands.settle(orderId))).isEqualTo(Outcome.PAYMENT_NOT_FOUND);
+        assertThat(handle(Commands.settle(orderId))).isEqualTo(Outcome.PAYMENT_NOT_FOUND);
 
         assertThat(paymentCount(orderId)).isZero();
     }
@@ -253,8 +258,8 @@ class PaymentCommandHandlerTest {
     void voidingAnOrderWithoutAPaymentAnswersEveryTime() {
         UUID orderId = UUID.randomUUID();
 
-        assertThat(handler.handle(Commands.voidPayment(orderId))).isEqualTo(Outcome.VOIDED);
-        assertThat(handler.handle(Commands.voidPayment(orderId))).as("a retry is answered again").isEqualTo(Outcome.ALREADY_DONE);
+        assertThat(handle(Commands.voidPayment(orderId))).isEqualTo(Outcome.VOIDED);
+        assertThat(handle(Commands.voidPayment(orderId))).as("a retry is answered again").isEqualTo(Outcome.ALREADY_DONE);
 
         List<String> events = jdbc.queryForList("SELECT payload FROM outbox_events WHERE aggregate_id = ?", String.class, orderId);
         assertThat(events).hasSize(2).allSatisfy(event -> {
@@ -269,9 +274,9 @@ class PaymentCommandHandlerTest {
     @Test
     void anAuthorizationThatArrivesAfterItsVoidDoesNotAuthorizeAnything() {
         UUID orderId = UUID.randomUUID();
-        handler.handle(Commands.voidPayment(orderId));
+        handle(Commands.voidPayment(orderId));
 
-        assertThat(handler.handle(Commands.authorize(orderId, "100", "USD"))).isEqualTo(Outcome.ALREADY_DONE);
+        assertThat(handle(Commands.authorize(orderId, "100", "USD"))).isEqualTo(Outcome.ALREADY_DONE);
 
         assertThat(paymentCount(orderId)).isZero();
     }
@@ -280,7 +285,7 @@ class PaymentCommandHandlerTest {
 
     private UUID authorized() {
         UUID orderId = UUID.randomUUID();
-        assertThat(handler.handle(Commands.authorize(orderId, "100", "USD"))).isEqualTo(Outcome.AUTHORIZED);
+        assertThat(handle(Commands.authorize(orderId, "100", "USD"))).isEqualTo(Outcome.REQUESTED);
         return orderId;
     }
 
@@ -330,5 +335,14 @@ class PaymentCommandHandlerTest {
         } finally {
             pool.shutdownNow();
         }
+    }
+
+    /** Applies the command, and then whatever it asked of the payment provider. */
+    private Outcome handle(PaymentCommand command) {
+        Outcome outcome = handler.handle(command);
+        while (worker.runReady() > 0) {
+            // until the provider has answered everything
+        }
+        return outcome;
     }
 }

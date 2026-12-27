@@ -9,6 +9,7 @@ WORKDIR /build
 COPY pom.xml .
 COPY libs/messaging/pom.xml libs/messaging/pom.xml
 COPY libs/http-security/pom.xml libs/http-security/pom.xml
+COPY services/provider-simulator/pom.xml services/provider-simulator/pom.xml
 COPY services/payment-service/pom.xml services/payment-service/pom.xml
 COPY services/ledger-service/pom.xml services/ledger-service/pom.xml
 COPY services/inventory-service/pom.xml services/inventory-service/pom.xml

@@ -1,7 +1,6 @@
 package com.example.payments.service;
 
 import com.example.messaging.MessagingTime;
-import com.example.payments.config.PaymentProperties;
 import com.example.payments.domain.Payment;
 import com.example.payments.domain.PaymentStatus;
 import com.example.payments.events.PaymentEventType;
@@ -24,7 +23,8 @@ import java.util.UUID;
  *    +--decline--> DECLINED  +--void--> VOIDED   (void is also allowed from CREATED)
  * </pre>
  *
- * Each transition changes the payment, counts it, and records its event in the outbox. All of that happens in
+ * A transition records what has happened: the provider's answer, or a decision made here. It never asks for anything.
+ * Each one changes the payment, counts it, and records its event in the outbox. All of that happens in
  * the caller's transaction, and the caller decides how a repeated request is made harmless: the HTTP API with
  * an idempotency key, the command consumer with the record of applied commands.
  */
@@ -41,14 +41,11 @@ public class PaymentLifecycle {
     private final PaymentRepository paymentRepository;
     private final PaymentMetrics metrics;
     private final PaymentEvents events;
-    private final PaymentProperties properties;
 
-    public PaymentLifecycle(PaymentRepository paymentRepository, PaymentMetrics metrics, PaymentEvents events,
-                            PaymentProperties properties) {
+    public PaymentLifecycle(PaymentRepository paymentRepository, PaymentMetrics metrics, PaymentEvents events) {
         this.paymentRepository = paymentRepository;
         this.metrics = metrics;
         this.events = events;
-        this.properties = properties;
     }
 
     public Payment create(String merchantReference, BigDecimal amount, String currency) {
@@ -76,13 +73,8 @@ public class PaymentLifecycle {
         return saveAndRecord(payment, PaymentStatus.CREATED, PaymentEventType.PAYMENT_CREATED, null);
     }
 
-    /** Authorizes the payment, or declines it if its amount is over the limit: check the status of what is returned. */
     public Payment authorize(Payment payment) {
         require(payment, "Only CREATED payments can be authorized", PaymentStatus.CREATED);
-        if (payment.getAmount().compareTo(properties.authorizationLimit()) > 0) {
-            return decline(payment, "The amount exceeds the authorization limit of " + properties.authorizationLimit().toPlainString());
-        }
-
         OffsetDateTime now = MessagingTime.now();
         payment.setStatus(PaymentStatus.AUTHORIZED);
         payment.setAuthorizedAt(now);

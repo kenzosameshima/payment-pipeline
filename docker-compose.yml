@@ -111,6 +111,20 @@ services:
       redpanda:
         condition: service_healthy
 
+  # Stands in for an external payment provider. It keeps everything in memory.
+  provider-simulator:
+    build:
+      context: .
+      dockerfile: services/provider-simulator/Dockerfile
+    ports:
+      - "8090:8090"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8090/health | grep -q UP"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
   payment-service:
     build:
       context: .
@@ -125,6 +139,7 @@ services:
       SPRING_DATASOURCE_USERNAME: payments_user
       SPRING_DATASOURCE_PASSWORD: payments_pass
       SPRING_KAFKA_BOOTSTRAP_SERVERS: redpanda:9092
+      PAYMENTS_PROVIDER_BASE_URL: http://provider-simulator:8090
     depends_on:
       postgres:
         condition: service_healthy

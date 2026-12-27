@@ -7,9 +7,15 @@ import com.example.payments.api.dto.PaymentResponse;
 import com.example.payments.api.dto.SettlePaymentRequest;
 import com.example.payments.domain.IdempotencyOperation;
 import com.example.payments.domain.Payment;
+import com.example.payments.provider.ProviderOperation.Kind;
+import com.example.payments.provider.ProviderOperation.Status;
+import com.example.payments.provider.ProviderOperations;
+import com.example.payments.provider.ProviderRequests;
+import com.example.payments.provider.ProviderWorker;
 import com.example.payments.repository.PaymentRepository;
 import com.example.payments.service.exception.PaymentBelongsToOrderException;
 import com.example.payments.service.exception.PaymentNotFoundException;
+import com.example.payments.service.exception.PaymentRefusedException;
 import jakarta.transaction.Transactional;
 import org.springframework.stereotype.Service;
 
@@ -26,15 +32,24 @@ public class PaymentService {
     private final IdempotencyService idempotencyService;
     private final PaymentMapper paymentMapper;
     private final PaymentLifecycle lifecycle;
+    private final ProviderRequests requests;
+    private final ProviderOperations operations;
+    private final ProviderWorker worker;
 
     public PaymentService(PaymentRepository paymentRepository,
                           IdempotencyService idempotencyService,
                           PaymentMapper paymentMapper,
-                          PaymentLifecycle lifecycle) {
+                          PaymentLifecycle lifecycle,
+                          ProviderRequests requests,
+                          ProviderOperations operations,
+                          ProviderWorker worker) {
         this.paymentRepository = paymentRepository;
         this.idempotencyService = idempotencyService;
         this.paymentMapper = paymentMapper;
         this.lifecycle = lifecycle;
+        this.requests = requests;
+        this.operations = operations;
+        this.worker = worker;
     }
 
     @Transactional
@@ -54,7 +69,6 @@ public class PaymentService {
         return paymentMapper.toResponse(payment);
     }
 
-    @Transactional
     public PaymentResponse authorizePayment(Caller caller,
                                             UUID paymentId,
                                             AuthorizePaymentRequest request,
@@ -64,13 +78,12 @@ public class PaymentService {
                 IdempotencyOperation.AUTHORIZE_PAYMENT,
                 idempotencyKey,
                 paymentId.toString(),
-                () -> lifecycle.authorize(findForCaller(caller, paymentId))
+                () -> requests.authorize(lockForCaller(caller, paymentId))
         );
 
-        return paymentMapper.toResponse(payment);
+        return answer(payment.getId(), Kind.AUTHORIZE);
     }
 
-    @Transactional
     public PaymentResponse settlePayment(Caller caller,
                                          UUID paymentId,
                                          SettlePaymentRequest request,
@@ -80,10 +93,25 @@ public class PaymentService {
                 IdempotencyOperation.SETTLE_PAYMENT,
                 idempotencyKey,
                 paymentId.toString(),
-                () -> lifecycle.settle(findForCaller(caller, paymentId))
+                () -> requests.capture(lockForCaller(caller, paymentId))
         );
 
-        return paymentMapper.toResponse(payment);
+        return answer(payment.getId(), Kind.CAPTURE);
+    }
+
+    /**
+     * The request is committed; gets the provider's answer to it. Without one the payment is returned as it is, still
+     * waiting, and the worker keeps asking. No transaction is open here, so none is held during the call.
+     */
+    private PaymentResponse answer(UUID paymentId, Kind kind) {
+        worker.runNow(paymentId, kind);
+        // A refused authorization is a DECLINED payment. A refused settlement leaves no trace on the payment itself.
+        operations.find(paymentId, kind)
+                .filter(operation -> kind == Kind.CAPTURE && operation.status() == Status.REFUSED)
+                .ifPresent(operation -> {
+                    throw new PaymentRefusedException(operation.reason());
+                });
+        return paymentMapper.toResponse(paymentRepository.findById(paymentId).orElseThrow(() -> new PaymentNotFoundException(paymentId)));
     }
 
     /**
@@ -100,8 +128,8 @@ public class PaymentService {
      * found, exactly like one that does not exist. One made for an order moves only when the order's saga says so,
      * whoever asks.
      */
-    private Payment findForCaller(Caller caller, UUID paymentId) {
-        Payment payment = paymentRepository.findById(paymentId)
+    private Payment lockForCaller(Caller caller, UUID paymentId) {
+        Payment payment = paymentRepository.lockById(paymentId)
                 .filter(found -> caller.subject().equals(found.getOwner()) || caller.has("payments:operate"))
                 .orElseThrow(() -> new PaymentNotFoundException(paymentId));
         if (payment.getOrderId() != null) {

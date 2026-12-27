@@ -49,6 +49,17 @@ payments:
   authorization-limit: "10000.00"
   commands:
     topic: payment.commands
+  # The payment provider; in development, services/provider-simulator. An unanswered call is made again, with the
+  # same idempotency key, until there is an answer.
+  provider:
+    base-url: http://localhost:8090
+    connect-timeout: 1s
+    read-timeout: 4s
+    # Longer than one call can take: when it ends, another worker may repeat the call.
+    lease: 15s
+    max-backoff: 30s
+    worker:
+      poll-interval: 200ms
 
 # Applied commands are recorded so each is applied exactly once (see the messaging library).
 messaging:

@@ -129,6 +129,9 @@ An amount over `payments.authorization-limit` (default 10000.00) is declined: th
 A payment made for an order is moved only by the order's commands. Authorizing or settling it here is refused with
 `PAYMENT_BELONGS_TO_ORDER`.
 
+If the payment provider has not answered in time, the response is `202` with the payment still `CREATED` (or, for a
+settlement, `AUTHORIZED`). The service keeps asking; repeat the request with the same key to learn the outcome.
+
 ### Settle Payment
 
 ```bash
@@ -187,6 +190,18 @@ CREATED --authorize--> AUTHORIZED --settle--> SETTLED
 The HTTP API creates, authorizes (or declines, over the limit) and settles; **voiding happens only through commands** (below). Invalid
 transitions are rejected with HTTP 422 over HTTP, and with a rejection event over Kafka. The transitions live in
 `PaymentLifecycle`, which both paths share, and `PaymentLifecycleTest` pins down every allowed and every refused one.
+
+## The Payment Provider
+
+Authorizing, settling and voiding ask an external payment provider (`payments.provider.base-url`; in development,
+[provider-simulator](../provider-simulator/README.md)). The request is committed to `provider_operations` first, the call is made with no
+transaction open, and the answer is applied in another transaction. Without an answer the provider is asked again, with the
+same idempotency key, until it answers, so a lost answer neither loses a payment nor takes it twice. An amount over
+the limit is declined without asking. See [ADR 0005](../../docs/adr/0005-payment-provider.md).
+
+Metrics: `payments_provider_calls_total{kind,outcome}` (`approved`, `refused`, `no_answer`) and
+`payments_provider_oldest_pending_seconds`, the one to alert on: operations are never given up, so one that is never
+answered only shows up as age.
 
 ## Idempotency Guarantees
 
@@ -272,12 +287,15 @@ Every command carries a `commandId`; the payment it concerns is found by its `or
 
 | Command | Does | If it cannot |
 |---------|------|--------------|
-| `AuthorizePayment` (`orderId`, `amount`, `currency`) | Creates the payment and authorizes it, or declines it if the amount exceeds `payments.authorization-limit` (default 10000.00) | A payment for the order already exists, or the order was voided before it had one: nothing changes |
-| `SettlePayment` (`orderId`) | Settles an `AUTHORIZED` payment | Already `SETTLED`: nothing changes, and `PaymentSettled` is sent again. Any other state: `PaymentSettlementRejected` |
-| `VoidPayment` (`orderId`) | Voids a `CREATED` or `AUTHORIZED` payment | Already `VOIDED` or `DECLINED`: nothing changes, and `PaymentVoided` is sent again (with a `reason` for a declined payment). No payment: the order is remembered as voided and `PaymentVoided` is sent, with a `reason`. `SETTLED`: `PaymentVoidRejected` |
+| `AuthorizePayment` (`orderId`, `amount`, `currency`) | Creates the payment and asks the provider to authorize it, or declines it if the amount exceeds `payments.authorization-limit` (default 10000.00) | A payment for the order already exists, or the order was voided before it had one: nothing changes |
+| `SettlePayment` (`orderId`) | Asks the provider to settle an `AUTHORIZED` payment | Already `SETTLED`: nothing changes, and `PaymentSettled` is sent again. Any other state: `PaymentSettlementRejected` |
+| `VoidPayment` (`orderId`) | Voids a `CREATED` or `AUTHORIZED` payment, at the provider too if it may know of it | Already `VOIDED` or `DECLINED`: nothing changes, and `PaymentVoided` is sent again (with a `reason` for a declined payment). No payment: the order is remembered as voided and `PaymentVoided` is sent, with a `reason`. `SETTLED`: `PaymentVoidRejected` |
 
 - **Exactly-once effect.** The command id is claimed in the transaction that applies it, so a redelivered command does
   nothing, 20 concurrent deliveries apply it once, and a failure after the claim releases it for the retry.
+- **Answered when the provider answers.** The event that answers a command follows the provider's decision. A command
+  repeated in the meantime adds nothing, and is answered by the same event. A refused settlement is a
+  `PaymentSettlementRejected`.
 - **Idempotent by state, and retried commands always answer.** A command for a state the payment is already in
   changes nothing. A settle or void, which the sender retries when it has not heard back, is acknowledged again, so a
   sender that missed the first answer (or got it in a state that no longer wanted it) converges instead of waiting for
@@ -304,7 +322,7 @@ json
 }
 ```
 
-Metrics: `payments_commands_total{outcome}` (`AUTHORIZED`, `DECLINED`, `SETTLED`, `VOIDED`, `REJECTED`,
+Metrics: `payments_commands_total{outcome}` (`REQUESTED`, `IN_PROGRESS`, `DECLINED`, `VOIDED`, `REJECTED`,
 `ALREADY_DONE`, `DUPLICATE`, `PAYMENT_NOT_FOUND`), plus the library's `messaging_consumer_*` counters for retries and dead letters.
 
 ## Error Handling
@@ -328,6 +346,7 @@ All API responses include standardized error envelopes with:
 | `IDEMPOTENCY_REQUEST_IN_PROGRESS` | 409 | Same key currently processing |
 | `IDEMPOTENCY_KEY_REUSED` | 409 | The key was already used for a different request, or before keys belonged to a caller |
 | `IDEMPOTENCY_KEY_CONFLICT` | 409 | Corrupted or inconsistent idempotency record |
+| `PAYMENT_REFUSED` | 422 | The payment provider refused the settlement; the payment is unchanged |
 | `PAYMENT_BELONGS_TO_ORDER` | 409 | The payment was made for an order, which authorizes and settles it |
 | `CONCURRENT_MODIFICATION` | 409 | Optimistic locking conflict |
 | `INVALID_PAYMENT_STATE` | 422 | State transition error |
@@ -359,6 +378,10 @@ Migrations apply automatically via Flyway on startup.
 - `updated_at` (TIMESTAMPTZ) — Last status update timestamp
 - **Unique constraint:** `(caller, operation, idempotency_key)`
 
+**Provider Operations Table:** what was asked of the payment provider: `payment_id` and `kind` (AUTHORIZE, CAPTURE, VOID;
+unique together), `status` (PENDING, APPROVED, REFUSED, CANCELLED), `attempts`, `next_attempt_at`, the provider's
+reference or its reason for refusing. The `id` is the idempotency key of every attempt.
+
 **Voided Orders Table:** `order_id` (UUID, primary key) and `voided_at`. Orders voided before they had a payment.
 
 ## Testing
@@ -375,7 +398,8 @@ Docker must be running: integration tests start a PostgreSQL 16 container with T
 | Suite | Style | What it covers |
 |-------|-------|----------------|
 | `PaymentConcurrencyTest` | Full HTTP, real PostgreSQL | 50 parallel requests: same-key replay, state-machine races, failed operations release their key, metrics, probes |
-| `PaymentServiceTest` | Persistence slice, real PostgreSQL | Create, authorize, settle and error paths |
+| `ProviderFailureTest` | Full context, real PostgreSQL, the provider simulator over HTTP | A lost answer, a process that dies after the call, a provider that is down, refusals, voids that cross an unanswered call, concurrent workers |
+| `PaymentServiceTest` | Full context, real PostgreSQL | Create, authorize, settle and error paths |
 | `PaymentLifecycleTest` | Persistence slice, real PostgreSQL | Every allowed transition of the state machine and every refused one, with the event each records |
 | `PaymentCommandParserTest` | Unit | What is accepted and rejected, including an unknown command type, an amount the column would round, and fields a later sender adds |
 | `PaymentCommandHandlerTest` | Full context, real PostgreSQL | Authorize, decline at and over the limit, settle, void, every rejection, redelivery, a different command for the same order, 20 concurrent deliveries, and a failure after the claim releasing the command |

@@ -31,6 +31,10 @@ authorize payment --> reserve stock --> settle payment --> CONFIRMED
 If a step fails or never answers, the earlier steps are compensated. Settlement is the point of no return: it is
 retried, never undone. See [ADR 0003](docs/adr/0003-order-saga.md).
 
+The payment service asks an external payment provider, here a simulator, to hold, take and release the money. If an
+answer is lost it asks again with the same idempotency key, so the money moves once. See
+[ADR 0005](docs/adr/0005-payment-provider.md).
+
 Every HTTP request needs a signed token, and every route that nobody allowed is denied. An order or a payment belongs to
 the caller that made it, and so does an idempotency key. See [ADR 0004](docs/adr/0004-http-authentication.md).
 
@@ -42,11 +46,12 @@ the caller that made it, and so does an idempotency key. See [ADR 0004](docs/adr
 | `libs/http-security` | Shared rules for the HTTP APIs: token verification, scopes per route, denied by default (Spring Boot auto-configuration) |
 | `services/order-service` | Takes orders and drives each one through payment and stock as a saga, with compensation and timeouts (own PostgreSQL) |
 | `services/payment-service` | Payment creation, authorization, settlement, declining and voiding; an HTTP API and a command consumer; publishes payment events (own PostgreSQL) |
+| `services/provider-simulator` | Stands in for an external payment provider, with faults on demand; development and tests only |
 | `services/inventory-service` | Stock per SKU and all-or-nothing reservations for orders, driven by commands (own PostgreSQL) |
 | `services/ledger-service` | Consumes payment events and keeps settled totals per currency, exactly once, with bounded retries and a dead-letter topic (own PostgreSQL) |
 | `docs/adr` | Architecture decision records |
 | `scripts/dev-token.sh` | Mints tokens for the local stack, with a key pair it makes on first use |
-| `docker-compose.yml` | The local stack: the four services, their four PostgreSQL databases, Redpanda and Redpanda Console |
+| `docker-compose.yml` | The local stack: the four services, the payment provider simulator, their four PostgreSQL databases, Redpanda and Redpanda Console |
 
 ## Running locally
 
@@ -70,6 +75,7 @@ The services see the public key only, and do not start without it. If you starte
 |------|-------|
 | Order API | http://localhost:8083 |
 | Payment API | http://localhost:8080 |
+| Payment provider simulator | http://localhost:8090 |
 | Ledger balances | http://localhost:8081/api/v1/ledger/balances |
 | Inventory (stock) | http://localhost:8082/api/v1/stock |
 | Redpanda Console | http://localhost:8089 |
@@ -94,5 +100,5 @@ curl -H "Authorization: Bearer $OLGA" localhost:8083/actuator/prometheus       #
 
 Each service has its own README: [order](services/order-service/README.md),
 [payment](services/payment-service/README.md), [inventory](services/inventory-service/README.md),
-[ledger](services/ledger-service/README.md), [messaging library](libs/messaging/README.md),
-[HTTP security library](libs/http-security/README.md).
+[ledger](services/ledger-service/README.md), [provider simulator](services/provider-simulator/README.md),
+[messaging library](libs/messaging/README.md), [HTTP security library](libs/http-security/README.md).
