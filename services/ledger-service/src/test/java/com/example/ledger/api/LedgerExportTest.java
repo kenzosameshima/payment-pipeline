@@ -44,9 +44,15 @@ class LedgerExportTest {
 
     private TestRestTemplate auditor;
 
+    /** The journal refuses to be emptied, so this does what only the owner of its tables can. */
     @BeforeEach
     void emptyLedger() {
-        jdbc.execute("TRUNCATE ledger_entries, balances");
+        jdbc.execute("""
+                ALTER TABLE journal_entries DISABLE TRIGGER USER;
+                ALTER TABLE journal_postings DISABLE TRIGGER USER;
+                TRUNCATE journal_entries, journal_postings, balances;
+                ALTER TABLE journal_entries ENABLE TRIGGER USER;
+                ALTER TABLE journal_postings ENABLE TRIGGER USER""");
         auditor = as(anonymous, "auditor", "ledger:read");
     }
 
@@ -70,7 +76,7 @@ class LedgerExportTest {
                 .containsEntry("amount", "125.5000")
                 .containsEntry("currency", "USD");
         assertThat(OffsetDateTime.parse((String) entry.get("recordedAt")))
-                .isEqualTo(jdbc.queryForObject("SELECT recorded_at FROM ledger_entries", OffsetDateTime.class));
+                .isEqualTo(jdbc.queryForObject("SELECT recorded_at FROM journal_entries", OffsetDateTime.class));
     }
 
     @Test
@@ -78,7 +84,7 @@ class LedgerExportTest {
         for (int i = 0; i < 5; i++) {
             settle("10", "USD");
         }
-        List<String> expected = jdbc.queryForList("SELECT payment_id::text FROM ledger_entries ORDER BY payment_id", String.class);
+        List<String> expected = jdbc.queryForList("SELECT payment_id::text FROM journal_entries ORDER BY payment_id", String.class);
 
         List<String> read = new ArrayList<>();
         List<Map<String, Object>> page = read(ENTRIES + "?limit=2");
@@ -120,6 +126,25 @@ class LedgerExportTest {
         assertThat(read(CHECK)).containsExactly(
                 Map.of("currency", "EUR", "total", "5.0000", "entries", 1, "entriesTotal", "0", "entriesCount", 0),
                 Map.of("currency", "USD", "total", "0", "entries", 0, "entriesTotal", "5.0000", "entriesCount", 1));
+    }
+
+    /** Nothing writes refunds yet. The journal has a place for them, and the settled payments stay as they are. */
+    @Test
+    void aRefundWouldChangeTheBalanceButNotTheSettledPayments() {
+        UUID paymentId = settle("30", "USD");
+        jdbc.update("""
+                WITH refund AS (
+                    INSERT INTO journal_entries (payment_id, kind, event_id, merchant_reference, currency, occurred_at, recorded_at)
+                    VALUES (?, 'REFUND', ?, 'ORDER-1', 'USD', now(), now()) RETURNING id)
+                INSERT INTO journal_postings (entry_id, account, amount, currency)
+                SELECT id, 'REFUNDS', 12.5, 'USD' FROM refund UNION ALL SELECT id, 'PROVIDER_RECEIVABLE', -12.5, 'USD' FROM refund""",
+                paymentId, UUID.randomUUID());
+        jdbc.update("UPDATE balances SET total = total - 12.5, entries = entries + 1");
+
+        assertThat(read(ENTRIES)).singleElement().satisfies(entry ->
+                assertThat(entry).containsEntry("paymentId", paymentId.toString()).containsEntry("amount", "30.0000"));
+        assertThat(read(CHECK)).containsExactly(
+                Map.of("currency", "USD", "total", "17.5000", "entries", 2, "entriesTotal", "17.5000", "entriesCount", 2));
     }
 
     @Test
