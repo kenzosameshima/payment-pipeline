@@ -174,11 +174,16 @@ public final class Pipeline implements AutoCloseable {
     }
 
     void refundOrder(String id, String note) {
-        Http.Response response = Http.send("POST", orders.url() + "/api/v1/orders/" + id + "/refund", token("orders:operate"),
-                Map.of("note", note), Map.of());
-        if (response.status() / 100 != 2) {
-            throw new AssertionError("The refund of order " + id + " was answered with " + response.status() + ": " + response.body());
-        }
+        operate(id, "refund", Map.of("note", note));
+    }
+
+    /** Resolves an order that needs attention as CANCELLED, as an operator. */
+    public void cancelOrder(String id, String note) {
+        operate(id, "resolve", Map.of("status", "CANCELLED", "note", note));
+    }
+
+    private void operate(String id, String action, Map<String, String> body) {
+        Http.send("POST", orders.url() + "/api/v1/orders/" + id + "/" + action, token("orders:operate"), body, Map.of()).expect(200);
     }
 
     void setStock(String sku, int available) {

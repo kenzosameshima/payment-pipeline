@@ -52,11 +52,11 @@ class RefundIT {
     }
 
     /**
-     * The order that could not be saved before there were refunds: the money was taken, but the answer came after the order
-     * had been given up. The system cannot decide that alone; an operator does.
+     * The order that could not be saved before there were refunds. The payment service is down, nobody knows whether the money
+     * was taken, and an operator cancels the order. It was taken, so the void is refused, and only a refund is left.
      */
     @Test
-    void anOrderGivenUpAfterItsMoneyWasTakenIsRefunded(Pipeline pipeline) {
+    void anOrderCancelledAfterItsMoneyWasTakenIsRefunded(Pipeline pipeline) {
         Orders orders = new Orders(pipeline, 10);
         Database payments = pipeline.paymentDatabase();
         long before = payments.count("SELECT count(*) FROM payments WHERE status = 'AUTHORIZED'");
@@ -67,13 +67,23 @@ class RefundIT {
         await("a capture the service has not heard about").atMost(Duration.ofSeconds(30)).pollInterval(Duration.ofMillis(20))
                 .until(() -> !unanswered(pipeline, "CAPTURE", "captures").isEmpty());
         pipeline.paymentService().kill();
-        await("the order to be given up").atMost(Duration.ofSeconds(60)).until(() -> orders.status(order).equals("CANCELLING"));
+        // The saga would ask for the settlement for two minutes. This is how it stands after that.
+        pipeline.orderDatabase().sql().sql("UPDATE orders SET attempts = 1000, deadline_at = now() WHERE id = :id::uuid AND status = 'AWAITING_SETTLEMENT'")
+                .param("id", order).update();
+        awaitNeedsAttention(orders, order);
+        pipeline.cancelOrder(order, "The customer does not want to wait");
+        assertThat(orders.status(order)).as("not closed while nobody knows about the money").isEqualTo("CANCELLING");
         pipeline.paymentService().start();
 
-        await("the order to need a person").atMost(Duration.ofSeconds(60)).until(() -> orders.status(order).equals("NEEDS_ATTENTION"));
+        awaitNeedsAttention(orders, order);
         orders.refund(order);
 
         orders.assertConsistent();
+    }
+
+    private static void awaitNeedsAttention(Orders orders, String order) {
+        await("the order to need a person").atMost(Duration.ofSeconds(90)).pollInterval(Duration.ofMillis(200))
+                .until(() -> orders.status(order).equals("NEEDS_ATTENTION"));
     }
 
     /** Payments whose operation the provider has carried out, while the service still waits for the answer. */
