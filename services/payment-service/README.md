@@ -82,7 +82,8 @@ Response:
 ```
 
 Amounts accept at most 15 integer digits and 4 decimal places (the `NUMERIC(19,4)` column);
-anything more precise is rejected with `VALIDATION_ERROR` instead of being rounded silently.
+anything more precise is rejected with `VALIDATION_ERROR` instead of being rounded silently. So is an amount the currency
+cannot express (`10.123` USD, `10.5` JPY) and a code that is not a currency.
 Amounts are always returned at the stored scale (`125.5000`) and timestamps in UTC with
 microsecond precision, so a replayed response is identical to the original, byte for byte.
 
@@ -96,6 +97,12 @@ curl -X POST http://localhost:8080/api/v1/payments/550e8400-e29b-41d4-a716-44665
     "authorizationCode": "AUTH-20260410-001"
   }'
 ```
+
+An amount over `payments.authorization-limit` (default 10000.00) is declined: the answer is still `200`, with
+`"status": "DECLINED"`, so check the status.
+
+A payment made for an order is moved only by the order's commands. Authorizing or settling it here is refused with
+`PAYMENT_BELONGS_TO_ORDER`.
 
 ### Settle Payment
 
@@ -151,7 +158,7 @@ CREATED --authorize--> AUTHORIZED --settle--> SETTLED
    +--decline--> DECLINED  +--void--> VOIDED     (void is also allowed from CREATED)
 ```
 
-The HTTP API authorizes and settles; **declining and voiding happen only through commands** (below). Invalid
+The HTTP API creates, authorizes (or declines, over the limit) and settles; **voiding happens only through commands** (below). Invalid
 transitions are rejected with HTTP 422 over HTTP, and with a rejection event over Kafka. The transitions live in
 `PaymentLifecycle`, which both paths share, and `PaymentLifecycleTest` pins down every allowed and every refused one.
 
@@ -207,6 +214,11 @@ and are consumed in order. Headers: `event-id` and `event-type`. Body (schema ve
 }
 ```
 
+A payment made for an order also has an `orderId`, which only commands can set. **It is what links a payment to an order;
+never use `merchantReference` for that**, because an HTTP caller can write anything in it. `PaymentVoided` for an order that
+never had a payment has the `orderId` (also its key) and a `reason`, but no `paymentId`, `amount`, `currency` or
+`merchantReference`.
+
 The optional `reason` field appears only on the events that need one (a decline or a rejection) and is left out
 of the others, so those are unchanged. Consumers ignore fields they do not know.
 
@@ -228,13 +240,13 @@ relay off (events then accumulate in the table).
 
 The payment service is the payment step of the order saga. It consumes commands from the order service on
 `payment.commands`, **keyed by `orderId`** so the commands of one order are applied in the order they were sent.
-Every command carries a `commandId`; the payment it concerns is found by its merchant reference, which is the order id.
+Every command carries a `commandId`; the payment it concerns is found by its `order_id`, which is unique.
 
 | Command | Does | If it cannot |
 |---------|------|--------------|
-| `AuthorizePayment` (`orderId`, `amount`, `currency`) | Creates the payment and authorizes it, or declines it if the amount exceeds `payments.authorization-limit` (default 10000.00) | A payment for the order already exists: nothing changes |
+| `AuthorizePayment` (`orderId`, `amount`, `currency`) | Creates the payment and authorizes it, or declines it if the amount exceeds `payments.authorization-limit` (default 10000.00) | A payment for the order already exists, or the order was voided before it had one: nothing changes |
 | `SettlePayment` (`orderId`) | Settles an `AUTHORIZED` payment | Already `SETTLED`: nothing changes, and `PaymentSettled` is sent again. Any other state: `PaymentSettlementRejected` |
-| `VoidPayment` (`orderId`) | Voids a `CREATED` or `AUTHORIZED` payment | Already `VOIDED` or `DECLINED`: nothing changes, and `PaymentVoided` is sent again (with a `reason` for a declined payment). `SETTLED`: `PaymentVoidRejected` |
+| `VoidPayment` (`orderId`) | Voids a `CREATED` or `AUTHORIZED` payment | Already `VOIDED` or `DECLINED`: nothing changes, and `PaymentVoided` is sent again (with a `reason` for a declined payment). No payment: the order is remembered as voided and `PaymentVoided` is sent, with a `reason`. `SETTLED`: `PaymentVoidRejected` |
 
 - **Exactly-once effect.** The command id is claimed in the transaction that applies it, so a redelivered command does
   nothing, 20 concurrent deliveries apply it once, and a failure after the claim releases it for the retry.
@@ -244,7 +256,7 @@ Every command carries a `commandId`; the payment it concerns is found by its mer
   ever. The extra acknowledgement is harmless: a sender ignores an answer it no longer needs. Authorizing is not
   retried, so a repeated authorization for an order is simply ignored.
 - **The sender hears every outcome.** When a command cannot be applied, the state stays as it is and a rejection
-  event says why, otherwise the saga would wait for ever. A command for an order with no payment is logged and counted
+  event says why, otherwise the saga would wait for ever. A settle for an order with no payment is the exception: it is logged and counted
   (`payments_commands_total{outcome="PAYMENT_NOT_FOUND"}`); commands of one order are applied in order, so it means the sender is wrong.
 - **Malformed commands are not guessed at.** A message that is not JSON, lacks a field, has an amount the column
   would round, or names an unknown command type goes straight to `payment.commands.DLT` with the failure in headers.
@@ -288,6 +300,7 @@ All API responses include standardized error envelopes with:
 | `IDEMPOTENCY_REQUEST_IN_PROGRESS` | 409 | Same key currently processing |
 | `IDEMPOTENCY_KEY_REUSED` | 409 | The key was already used for a different request |
 | `IDEMPOTENCY_KEY_CONFLICT` | 409 | Corrupted or inconsistent idempotency record |
+| `PAYMENT_BELONGS_TO_ORDER` | 409 | The payment was made for an order, which authorizes and settles it |
 | `CONCURRENT_MODIFICATION` | 409 | Optimistic locking conflict |
 | `INVALID_PAYMENT_STATE` | 422 | State transition error |
 | `INTERNAL_SERVER_ERROR` | 500 | Server error; `details` is always empty, the cause is only in the service log |
@@ -299,6 +312,7 @@ Migrations apply automatically via Flyway on startup.
 **Payments Table:**
 - `id` (UUID) — Primary key
 - `merchant_reference` (VARCHAR 128) — Merchant's order ID
+- `order_id` (UUID, unique, nullable) — The order the payment was made for; null for payments made over HTTP
 - `amount` (NUMERIC 19,4) — Payment amount
 - `currency` (VARCHAR 3) — ISO 4217 currency code
 - `status` (VARCHAR 32) — CREATED | AUTHORIZED | SETTLED | DECLINED | VOIDED
@@ -314,6 +328,8 @@ Migrations apply automatically via Flyway on startup.
 - `payment_id` (UUID FK, nullable while PROCESSING) — Associated payment
 - `updated_at` (TIMESTAMPTZ) — Last status update timestamp
 - **Unique constraint:** `(operation, idempotency_key)`
+
+**Voided Orders Table:** `order_id` (UUID, primary key) and `voided_at`. Orders voided before they had a payment.
 
 ## Testing
 
@@ -340,6 +356,8 @@ Docker must be running: integration tests start a PostgreSQL 16 container with T
 | `IdempotencyServiceTest` | Unit (Mockito) | Claim, replay, in-progress and failure paths, a key reused for a different request, metric outcomes |
 | `IdempotencyKeyReuseTest` | Full HTTP, real PostgreSQL | A retry replays; the same key with a different create, authorize or settle is refused with 409 and runs nothing; keys recorded without a fingerprint still replay |
 | `ApiErrorHandlingTest` | Full HTTP, real PostgreSQL | Malformed JSON, a bad payment id, a wrong verb or media type answer 4xx, not 500; 500s and lock conflicts reveal nothing of the cause |
+| `PaymentRulesTest` | Full HTTP, real PostgreSQL | The authorization limit, decimals per currency, a payment made over HTTP never standing in for an order's, and an order's payment refused over HTTP |
+| `OrderIdMigrationTest` | Real PostgreSQL | The migration links existing payments to orders only if they were made by command |
 | `*RepositoryTest` | Persistence slice, real PostgreSQL | Mapping and the unique `(operation, key)` constraint |
 
 The relay, the repository and the outbox writer have their own tests in the [messaging library](../../libs/messaging/README.md).

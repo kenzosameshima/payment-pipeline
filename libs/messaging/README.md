@@ -45,6 +45,8 @@ public void placeOrder(...) {
   their order. A failed send stops the batch, and an advisory lock lets one relay run at a time across
   instances.
 - Delivery is **at-least-once**. Put the same `eventId` in the payload so consumers can deduplicate.
+- Give the service more than one scheduling thread (`spring.task.scheduling.pool.size`): the relay can wait seconds for
+  the broker, and with Spring Boot's default of one thread every other scheduled task waits with it.
 - Settings (prefix `outbox`): `batch-size`, `send-timeout`, `retention`, `relay.enabled`,
   `relay.poll-interval`, `purge.interval`. Keep `send-timeout` above the producer's `delivery.timeout.ms`.
 - Metrics: `outbox_events_pending`, `outbox_oldest_pending_age_seconds` (alert on this one),
@@ -74,10 +76,15 @@ Registered as the container's error handler, nothing to write:
 
 - A `MalformedMessageException` (extend it or throw it from a parser) can never succeed and is dead-lettered at
   once, without retries.
+- While **the database is unavailable** (no connection, shutting down, out of resources, a deadlock), the message is
+  retried until it is back, with the same backoff and no limit. Every message would fail the same way, so
+  dead-lettering them would only empty the topic into the DLT.
 - Anything else is retried with exponential backoff (`messaging.consumer.retry.*`: 5 retries, 0.5 s doubling to
-  10 s). The retries **block the partition**, which keeps the messages of one key in order.
+  10 s).
+- All retries **block the partition**, which keeps the messages of one key in order.
 - When the retries run out, the original message goes to `<topic>.DLT` with the exception in headers, and the
   consumer moves on. If publishing the dead letter fails, the record is redelivered: nothing is dropped.
+- An outage shows as `messaging_consumer_attempt_failures_total` rising while nothing is dead-lettered: alert on it.
 - Metrics: `messaging_consumer_attempt_failures_total{topic}` and `messaging_consumer_dead_lettered_total{topic}`.
 
 ## Tests
@@ -88,9 +95,11 @@ Registered as the container's error handler, nothing to write:
 | `OutboxWriterTest` | Written in the caller's transaction, gone on rollback, refused outside a transaction |
 | `OutboxRepositoryTest` | Oldest-first reads, purge, and the relay lock being exclusive across transactions (real PostgreSQL) |
 | `OutboxRelayTest` | Lock, ordering, stop at the first failure, batch size |
+| `KafkaOutboxPublisherTest` | A broker that cannot be reached is a failed publish, counted and retried, not a crash of the relay run |
 | `OutboxRelayKafkaTest` | Real broker: each message reaches its own topic, keyed, in order, with headers, never re-sent |
 | `ProcessedMessagesTest` | One claim wins, 20 concurrent claims yield one, rollback releases the claim |
-| `DeadLetterErrorHandlingTest` | Real broker: transient failures are retried, persistent ones dead-lettered after the retries while later messages flow and the offset is committed, malformed ones are not retried |
+| `DatabaseOutageTest` | Which failures count as the database being unavailable, and which a message can cause by itself |
+| `DeadLetterErrorHandlingTest` | Real broker: transient failures are retried, an outage longer than the retries dead-letters nothing, persistent ones dead-lettered after the retries while later messages flow and the offset is committed, malformed ones are not retried |
 
 ```bash
 ./mvnw -pl libs/messaging test    # needs Docker

@@ -26,8 +26,8 @@ curl 'localhost:8083/api/v1/orders?status=NEEDS_ATTENTION'   # what needs a pers
   even when 30 requests race. The answer is the order as it is now, so a client that lost a response and retries
   sees the latest status, not the one the first response had. The same key with a different request is refused
   (`409`). Lines of a repeated SKU are added up, so the order of lines does not matter.
-- **Validated.** The amount takes at most 15 integer digits and 4 decimals (what the payment service stores), a
-  currency is 3 uppercase letters, an order has 1 to 100 lines with quantities 1 to 1,000,000.
+- **Validated.** The amount takes at most 15 integer digits and the decimals its currency has (2 for USD, none for
+  JPY), the currency is a known ISO code, an order has 1 to 100 lines with quantities 1 to 1,000,000.
 
 ## What an order goes through
 
@@ -65,6 +65,8 @@ AWAITING_PAYMENT --PaymentAuthorized--> AWAITING_STOCK --StockReserved--> AWAITI
   confirmations of an undoing step resolve a stuck cancellation the same way.
 - **A payment that cannot be voided** (it is already settled) sends the order to `NEEDS_ATTENTION`: only a refund
   can fix that.
+- **A payment that is not the order's.** An authorization for another amount or currency is voided. A settlement of
+  another payment or amount sends the order to `NEEDS_ATTENTION`, because money has moved.
 - **Late or repeated answers.** An answer that does not fit the order's state (a reservation confirmed after the
   order was cancelled) is ignored; the release sent after it undoes the reservation. A redelivered event does
   nothing.
@@ -91,8 +93,8 @@ Every retry is a new command with a new id.
 
 Events consumed, from `payment.events` and `inventory.events`: `PaymentAuthorized`, `PaymentDeclined`,
 `PaymentSettled`, `PaymentSettlementRejected`, `PaymentVoided`, `PaymentVoidRejected`, `StockReserved`,
-`StockReservationFailed`, `StockReleased`. The order id is the event's `orderId` (inventory) or the payment's
-merchant reference (payment). Anything else on those topics is skipped, including payments made over the payment
+`StockReservationFailed`, `StockReleased`. The order is the event's `orderId`, never the
+payment's merchant reference, which is free text. Anything else on those topics is skipped, including payments made over the payment
 service's HTTP API for no order. A message that cannot be read goes to `<topic>.DLT`, whose headers say which
 consumer group sent it.
 

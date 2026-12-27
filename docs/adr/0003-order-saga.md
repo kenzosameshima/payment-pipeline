@@ -38,8 +38,19 @@ be undone, so everything that can fail comes before it.
 
 **Compensations are idempotent, retried commands that always answer.** Voiding a payment and releasing stock can
 be sent again until the saga hears. A compensation always answers, even if there was nothing to undo (a payment
-already voided, a hold already released), so a retry converges instead of waiting for an answer that was never
+already voided, a hold already released, an order that never had a payment), so a retry converges instead of waiting for an answer that was never
 going to come. The answer may be redundant, which is harmless: the saga ignores an answer it no longer needs.
+
+A compensation for something that never happened is also remembered: the payment service keeps the ids of orders voided
+before they had a payment, and the inventory service a released reservation, so a step that turns up after its own
+undoing (a dead letter someone reprocesses) does nothing.
+
+**A payment is linked to its order by a field only commands can set.** Payment events carry an `orderId` if, and only
+if, the payment was made by an `AuthorizePayment` command. The link used to be the merchant reference, which is free text
+on the payment service's HTTP API, so a payment of 0.01 made there with an order's id in it could confirm an order of
+500. The HTTP API also refuses to authorize or settle an order's payment. As a second guard, the saga compares the
+amount, the currency and the payment id with the order's: a wrong authorization is voided, and a wrong settlement goes to
+`NEEDS_ATTENTION`.
 
 **The pivot is retried, never compensated.** If a settlement is not answered, the saga cannot tell "it did not
 happen" from "it happened and the answer was lost", and undoing it blindly could cancel a payment that was
@@ -78,6 +89,10 @@ in the order they were sent: a compensation cannot overtake the step it undoes.
 - **No isolation.** Another reader can see an order mid-saga, or stock that is held for an order that will be
   cancelled. The status makes this visible, and holds (reserved stock, an authorization) are the kind of
   intermediate state that is safe to expose; it is the usual price of a saga.
+
+- **Deploying the `orderId` link has an order.** Ledger first (it must accept a void that has no payment), then
+  payment, then order. An order service that is ahead of the payment service ignores events without an `orderId`, and
+  its orders time out and are cancelled.
 
 ## Alternatives considered
 
