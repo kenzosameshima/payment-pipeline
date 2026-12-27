@@ -34,8 +34,8 @@ AccessRules accessRules() {
 
 ```java
 @GetMapping("/{id}")
-public OrderResponse get(@PathVariable UUID id, Caller caller) {
-    return orders.get(id, caller);      // caller.subject(), caller.has("orders:operate")
+public OrderResponse get(Caller caller, @PathVariable UUID id) {
+    return orders.get(caller, id);      // caller.subject(), caller.has("orders:operate")
 }
 ```
 
