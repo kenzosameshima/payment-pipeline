@@ -1,5 +1,8 @@
 package com.example.payments.api.dto;
 
+import com.example.payments.domain.CurrencyDecimals;
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.NotBlank;
@@ -23,6 +26,13 @@ public class CreatePaymentRequest {
     @NotBlank(message = "currency is required")
     @Pattern(regexp = "^[A-Z]{3}$", message = "currency must be a 3-letter ISO code")
     private String currency;
+
+    /** A missing amount or currency is reported by its own constraint, not by this one. */
+    @AssertTrue(message = "amount has too many decimals for the currency, or the currency is unknown")
+    @JsonIgnore
+    public boolean isAmountPossibleInCurrency() {
+        return amount == null || currency == null || CurrencyDecimals.allow(amount, currency);
+    }
 
     public String getMerchantReference() {
         return merchantReference;

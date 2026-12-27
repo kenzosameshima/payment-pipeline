@@ -1,8 +1,8 @@
 package com.example.payments.commands;
 
 import com.example.messaging.consumer.ProcessedMessages;
-import com.example.payments.config.PaymentProperties;
 import com.example.payments.domain.Payment;
+import com.example.payments.domain.PaymentStatus;
 import com.example.payments.events.PaymentEventType;
 import com.example.payments.events.PaymentEvents;
 import com.example.payments.repository.PaymentRepository;
@@ -53,18 +53,15 @@ public class PaymentCommandHandler {
     private final PaymentRepository payments;
     private final PaymentLifecycle lifecycle;
     private final PaymentEvents events;
-    private final PaymentProperties properties;
 
     public PaymentCommandHandler(ProcessedMessages processedMessages,
                                  PaymentRepository payments,
                                  PaymentLifecycle lifecycle,
-                                 PaymentEvents events,
-                                 PaymentProperties properties) {
+                                 PaymentEvents events) {
         this.processedMessages = processedMessages;
         this.payments = payments;
         this.lifecycle = lifecycle;
         this.events = events;
-        this.properties = properties;
     }
 
     @Transactional
@@ -87,12 +84,7 @@ public class PaymentCommandHandler {
         }
 
         Payment payment = lifecycle.create(reference, command.amount(), command.currency());
-        if (command.amount().compareTo(properties.authorizationLimit()) > 0) {
-            lifecycle.decline(payment, "The amount exceeds the authorization limit of " + properties.authorizationLimit().toPlainString());
-            return Outcome.DECLINED;
-        }
-        lifecycle.authorize(payment);
-        return Outcome.AUTHORIZED;
+        return lifecycle.authorize(payment).getStatus() == PaymentStatus.DECLINED ? Outcome.DECLINED : Outcome.AUTHORIZED;
     }
 
     private Outcome settle(PaymentCommand command) {

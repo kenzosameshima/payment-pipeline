@@ -19,10 +19,14 @@ public class PaymentApi {
     }
 
     public ResponseEntity<String> create(String idempotencyKey, String merchantReference) {
+        return create(idempotencyKey, merchantReference, "125.5", "USD");
+    }
+
+    public ResponseEntity<String> create(String idempotencyKey, String merchantReference, String amount, String currency) {
         return post("/api/v1/payments", idempotencyKey, Map.of(
                 "merchantReference", merchantReference,
-                "amount", "125.5",
-                "currency", "USD"));
+                "amount", amount,
+                "currency", currency));
     }
 
     public ResponseEntity<String> authorize(String paymentId, String idempotencyKey) {
