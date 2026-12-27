@@ -8,6 +8,5 @@ import java.util.UUID;
 
 public interface PaymentRepository extends JpaRepository<Payment, UUID> {
 
-    /** The first payment made for a merchant reference (an order id, for payments made by command). */
-    Optional<Payment> findFirstByMerchantReferenceOrderByCreatedAtAsc(String merchantReference);
+    Optional<Payment> findByOrderId(UUID orderId);
 }

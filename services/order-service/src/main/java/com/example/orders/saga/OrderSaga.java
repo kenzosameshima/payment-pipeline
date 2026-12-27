@@ -10,6 +10,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.List;
@@ -36,6 +37,9 @@ import java.util.List;
  * never undone, only retried, and if it still is not confirmed after the retries the order goes to
  * NEEDS_ATTENTION instead of being compensated blindly; the settlement may have happened and the answer been lost.
  * A late PaymentSettled still resolves such an order to CONFIRMED.
+ *
+ * <b>The right payment.</b> An authorization for another amount or currency than the order's is voided, and a
+ * settlement of another payment or amount goes to NEEDS_ATTENTION: neither ever confirms the order.
  *
  * <b>Exactly once.</b> Every event is claimed by its id in the transaction that applies it, so a redelivery does
  * nothing. The order's row is locked while an event or a timeout is applied, so the two cannot interleave. An event
@@ -94,7 +98,7 @@ public class OrderSaga {
             case PAYMENT_DECLINED -> paymentDeclined(order, event);
             case STOCK_RESERVED -> stockReserved(order, now);
             case STOCK_RESERVATION_FAILED -> stockReservationFailed(order, event, now);
-            case PAYMENT_SETTLED -> paymentSettled(order);
+            case PAYMENT_SETTLED -> paymentSettled(order, event);
             case PAYMENT_SETTLEMENT_REJECTED -> paymentSettlementRejected(order, event, now);
             case PAYMENT_VOIDED -> paymentVoided(order);
             case PAYMENT_VOID_REJECTED -> paymentVoidRejected(order, event);
@@ -115,6 +119,11 @@ public class OrderSaga {
             return false;
         }
         order.setPaymentId(event.paymentId());
+        if (!isForTheOrdersAmount(order, event)) {
+            startCancelling(order, "The payment was authorized for " + money(event.amount(), event.currency())
+                    + ", but the order is for " + money(order.amount(), order.currency()), true, false, now);
+            return true;
+        }
         waitFor(order, OrderStatus.AWAITING_STOCK, properties.timeouts().stock(), now);
         commands.reserveStock(order, orders.items(order.id()));
         return true;
@@ -147,7 +156,7 @@ public class OrderSaga {
         return true;
     }
 
-    private boolean paymentSettled(Order order) {
+    private boolean paymentSettled(Order order, SagaEvent event) {
         boolean waiting = order.status() == OrderStatus.AWAITING_SETTLEMENT;
         // The saga gave up waiting for a settlement it could not confirm, and the confirmation turned up late. That is
         // only the case when nothing is being undone: if compensation is pending, the order is being cancelled.
@@ -155,6 +164,15 @@ public class OrderSaga {
                 && !order.voidPaymentPending() && !order.releaseStockPending();
         if (!waiting && !lateConfirmation) {
             return false;
+        }
+        if (!event.paymentId().equals(order.paymentId()) || !isForTheOrdersAmount(order, event)) {
+            // Money moved, but not the money this order is owed: neither confirming nor undoing it is right.
+            if (lateConfirmation) {
+                return false;
+            }
+            needsAttention(order, "Payment " + event.paymentId() + " was settled for " + money(event.amount(), event.currency())
+                    + ", but the order expects payment " + order.paymentId() + " of " + money(order.amount(), order.currency()));
+            return true;
         }
         order.setFailureReason(null);
         finish(order, OrderStatus.CONFIRMED);
@@ -272,6 +290,14 @@ public class OrderSaga {
         if (order.releaseStockPending()) {
             commands.releaseStock(order);
         }
+    }
+
+    private static boolean isForTheOrdersAmount(Order order, SagaEvent event) {
+        return order.amount().compareTo(event.amount()) == 0 && order.currency().equals(event.currency());
+    }
+
+    private static String money(BigDecimal amount, String currency) {
+        return amount.toPlainString() + " " + currency;
     }
 
     /** All compensations confirmed: the order is cancelled. */

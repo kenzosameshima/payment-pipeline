@@ -5,6 +5,7 @@ import com.example.payments.service.exception.IdempotencyKeyReusedException;
 import com.example.payments.service.exception.IdempotencyRequestInProgressException;
 import com.example.payments.service.exception.InvalidPaymentStateException;
 import com.example.payments.service.exception.MissingIdempotencyKeyException;
+import com.example.payments.service.exception.PaymentBelongsToOrderException;
 import com.example.payments.service.exception.PaymentNotFoundException;
 import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
@@ -100,6 +101,15 @@ public class GlobalExceptionHandler {
         return build(HttpStatus.NOT_FOUND,
                 "PAYMENT_NOT_FOUND",
                 "Payment was not found",
+                request,
+                List.of(ex.getMessage()));
+    }
+
+    @ExceptionHandler(PaymentBelongsToOrderException.class)
+    public ResponseEntity<ApiError> handleBelongsToOrder(PaymentBelongsToOrderException ex, HttpServletRequest request) {
+        return build(HttpStatus.CONFLICT,
+                "PAYMENT_BELONGS_TO_ORDER",
+                "The payment is managed by its order",
                 request,
                 List.of(ex.getMessage()));
     }

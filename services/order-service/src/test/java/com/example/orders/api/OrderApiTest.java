@@ -13,6 +13,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -22,6 +23,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
@@ -45,6 +47,13 @@ class OrderApiTest {
 
     @Autowired
     private JdbcTemplate jdbc;
+
+    private ScheduledExecutorService scheduler;
+
+    @Autowired
+    void useTheSchedulerOf(ThreadPoolTaskScheduler taskScheduler) {
+        scheduler = taskScheduler.getScheduledExecutor();
+    }
 
     @Test
     void acceptsAnOrderAndStartsItsSaga() {
@@ -156,6 +165,9 @@ class OrderApiTest {
         assertThat(post(key(), ORDER.replace("\"USD\"", "\"usd\"")).getStatusCode().value()).as("currency").isEqualTo(400);
         assertThat(post(key(), ORDER.replace("\"125.5\"", "\"0\"")).getStatusCode().value()).as("zero amount").isEqualTo(400);
         assertThat(post(key(), ORDER.replace("\"125.5\"", "\"10.12345\"")).getStatusCode().value()).as("more decimals than are stored").isEqualTo(400);
+        assertThat(post(key(), ORDER.replace("\"125.5\"", "\"10.123\"")).getStatusCode().value()).as("more decimals than USD has").isEqualTo(400);
+        assertThat(post(key(), ORDER.replace("USD", "JPY")).getStatusCode().value()).as("JPY has no decimals").isEqualTo(400);
+        assertThat(post(key(), ORDER.replace("USD", "ZZZ")).getStatusCode().value()).as("not a currency").isEqualTo(400);
         assertThat(post(key(), ORDER.replace("\"quantity\":2", "\"quantity\":0")).getStatusCode().value()).as("zero quantity").isEqualTo(400);
         assertThat(post(key(), ORDER.replace("WIDGET-1", " ")).getStatusCode().value()).as("blank sku").isEqualTo(400);
         assertThat(post(key(), "not json").getStatusCode().value()).isEqualTo(400);
@@ -246,6 +258,24 @@ class OrderApiTest {
                 .contains("orders_by_status{application=\"order-service\",status=\"AWAITING_PAYMENT\"}")
                 .contains("orders_placed_total{application=\"order-service\"}");
         assertThat(http.getForEntity("/actuator/health/readiness", String.class).getStatusCode().value()).isEqualTo(200);
+    }
+
+    /** The relay can wait seconds for the broker; the timeout scan must not wait with it. */
+    @Test
+    void aScheduledTaskThatBlocksDoesNotHoldUpTheOthers() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch otherRan = new CountDownLatch(1);
+        try {
+            scheduler.schedule(() -> {
+                release.await();
+                return null;
+            }, 0, TimeUnit.MILLISECONDS);
+            scheduler.schedule(otherRan::countDown, 0, TimeUnit.MILLISECONDS);
+
+            assertThat(otherRan.await(5, TimeUnit.SECONDS)).isTrue();
+        } finally {
+            release.countDown();
+        }
     }
 
     private ResponseEntity<String> post(String idempotencyKey, String body) {

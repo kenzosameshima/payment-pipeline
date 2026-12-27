@@ -36,7 +36,7 @@ Topic `inventory.events`, **keyed by `orderId`**. Headers: `event-id` and `event
 | Event | Emitted when |
 |-------|--------------|
 | `StockReserved` | the order's items are held (`items` lists them) |
-| `StockReservationFailed` | there was not enough stock; `reason` names every short SKU, e.g. `Insufficient stock: B-2 (requested 5, available 1); C-9 (not stocked)` |
+| `StockReservationFailed` | there was not enough stock; `reason` names the short SKUs (cut at 500 characters), e.g. `Insufficient stock: B-2 (requested 5, available 1); C-9 (not stocked)` |
 | `StockReleased` | the order's hold was given back, or there was nothing to give back: the acknowledgement of a `ReleaseStock` |
 
 ```json

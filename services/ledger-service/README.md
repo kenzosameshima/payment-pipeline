@@ -26,7 +26,8 @@ curl http://localhost:8081/api/v1/ledger/balances
   different event id is dropped (`already_settled`).
 - **No lost updates.** The balance is changed with an atomic upsert increment, not read-modify-write, so
   concurrent consumers cannot overwrite each other.
-- **Bounded retries, then dead letter.** A transient failure is retried 5 times with exponential backoff
+- **A database outage is waited out.** Events are retried until the database is back and none is dead-lettered.
+- **Bounded retries, then dead letter.** Any other failure is retried 5 times with exponential backoff
   (0.5 s doubling to 8 s). A malformed message is not retried. Both end up on `payment.events.DLT` with
   the original key and body and headers describing the failure, and the consumer moves on.
 - **Retries keep order.** They block the partition, so one payment's events are never reordered.
@@ -40,7 +41,7 @@ curl http://localhost:8081/api/v1/ledger/balances
 | `messaging_consumer_dead_lettered_total{topic}` | Messages sent to the dead-letter topic, from the messaging library |
 
 Alert on `messaging_consumer_dead_lettered_total`: a dead letter needs a person. `duplicate` is normal and harmless.
-To reprocess a dead letter after fixing the cause, republish its body to `payment.events`.
+To reprocess a dead letter after fixing the cause, republish its body to `payment.events` with its original key.
 
 Endpoints: `/actuator/health/liveness`, `/actuator/health/readiness`, `/actuator/prometheus`.
 

@@ -84,6 +84,14 @@ class PaymentCommandParserTest {
     }
 
     @Test
+    void rejectsAnAmountTheCurrencyCannotExpress() {
+        assertThatThrownBy(() -> parser.parse(authorize("10.123", "USD"))).isInstanceOf(MalformedCommandException.class);
+        assertThatThrownBy(() -> parser.parse(authorize("10.5", "JPY"))).isInstanceOf(MalformedCommandException.class);
+        assertThatThrownBy(() -> parser.parse(authorize("10", "ZZZ"))).isInstanceOf(MalformedCommandException.class);
+        assertThat(parser.parse(authorize("10.123", "KWD")).amount()).isEqualByComparingTo("10.123");
+    }
+
+    @Test
     void acceptsTrailingZerosBeyondTheFourthDecimal() {
         assertThat(parser.parse(authorize("10.50000000", "USD")).amount()).isEqualByComparingTo("10.5");
     }

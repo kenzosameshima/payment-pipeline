@@ -22,7 +22,7 @@ public record MessagingProperties(
     }
 
     /**
-     * @param maxRetries      attempts after the first failure
+     * @param maxRetries      attempts after the first failure; not counted while the database is unavailable
      * @param initialInterval wait before the first retry
      * @param multiplier      growth factor between retries
      * @param maxInterval     upper bound for one wait

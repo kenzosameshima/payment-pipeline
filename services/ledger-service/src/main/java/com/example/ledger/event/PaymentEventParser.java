@@ -35,9 +35,9 @@ public class PaymentEventParser {
         require(event != null, "eventId", null);
         require(event.eventId() != null, "eventId", event);
         require(event.eventType() != null && !event.eventType().isBlank(), "eventType", event);
-        require(event.paymentId() != null, "paymentId", event);
         require(event.occurredAt() != null, "occurredAt", event);
         if (event.isSettlement()) {
+            require(event.paymentId() != null, "paymentId", event);
             require(event.merchantReference() != null && !event.merchantReference().isBlank(), "merchantReference", event);
             require(event.amount() != null && event.amount().compareTo(BigDecimal.ZERO) > 0, "amount (a positive number)", event);
             require(event.currency() != null && event.currency().matches("[A-Z]{3}"), "currency (3 letters)", event);

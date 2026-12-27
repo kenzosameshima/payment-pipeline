@@ -7,6 +7,7 @@ import com.example.payments.api.dto.SettlePaymentRequest;
 import com.example.payments.domain.IdempotencyOperation;
 import com.example.payments.domain.Payment;
 import com.example.payments.repository.PaymentRepository;
+import com.example.payments.service.exception.PaymentBelongsToOrderException;
 import com.example.payments.service.exception.PaymentNotFoundException;
 import jakarta.transaction.Transactional;
 import org.springframework.stereotype.Service;
@@ -55,7 +56,7 @@ public class PaymentService {
                 IdempotencyOperation.AUTHORIZE_PAYMENT,
                 idempotencyKey,
                 paymentId.toString(),
-                () -> lifecycle.authorize(find(paymentId))
+                () -> lifecycle.authorize(findOwn(paymentId))
         );
 
         return paymentMapper.toResponse(payment);
@@ -69,7 +70,7 @@ public class PaymentService {
                 IdempotencyOperation.SETTLE_PAYMENT,
                 idempotencyKey,
                 paymentId.toString(),
-                () -> lifecycle.settle(find(paymentId))
+                () -> lifecycle.settle(findOwn(paymentId))
         );
 
         return paymentMapper.toResponse(payment);
@@ -84,8 +85,13 @@ public class PaymentService {
                 + "|" + request.getCurrency();
     }
 
-    private Payment find(UUID paymentId) {
-        return paymentRepository.findById(paymentId)
+    /** A payment the HTTP API may change: one made for an order moves only when the order's saga says so. */
+    private Payment findOwn(UUID paymentId) {
+        Payment payment = paymentRepository.findById(paymentId)
                 .orElseThrow(() -> new PaymentNotFoundException(paymentId));
+        if (payment.getOrderId() != null) {
+            throw new PaymentBelongsToOrderException(paymentId);
+        }
+        return payment;
     }
 }
