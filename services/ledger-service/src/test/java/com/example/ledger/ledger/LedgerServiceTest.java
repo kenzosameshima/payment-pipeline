@@ -96,6 +96,16 @@ class LedgerServiceTest {
     }
 
     @Test
+    void addsUpTheLargestPaymentsThereCanBe() {
+        String currency = Events.randomCurrency();
+
+        ledger.handle(Events.settled(UUID.randomUUID(), UUID.randomUUID(), "999999999999999.9999", currency));
+        ledger.handle(Events.settled(UUID.randomUUID(), UUID.randomUUID(), "999999999999999.9999", currency));
+
+        assertThat(balance(currency).total()).isEqualByComparingTo("1999999999999999.9998");
+    }
+
+    @Test
     void appliesAnEventOnceWhenManyConsumersReceiveItAtTheSameTime() throws Exception {
         String currency = Events.randomCurrency();
         PaymentEvent event = Events.settled(UUID.randomUUID(), UUID.randomUUID(), "75", currency);
