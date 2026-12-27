@@ -14,6 +14,7 @@ class AccessConfig {
         return new AccessRules()
                 .allow(HttpMethod.GET, "/api/v1/ledger/balances", "ledger:read")
                 .allow(HttpMethod.GET, "/api/v1/ledger/balances/check", "ledger:read")
+                .allow(HttpMethod.GET, "/api/v1/ledger/accounts", "ledger:read")
                 .allow(HttpMethod.GET, "/api/v1/ledger/entries", "ledger:read");
     }
 }

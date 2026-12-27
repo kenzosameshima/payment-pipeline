@@ -13,6 +13,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
 
+import java.math.BigDecimal;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -25,13 +26,14 @@ import java.util.concurrent.Future;
 import static com.example.httpsecurity.test.TestTokens.as;
 import static org.assertj.core.api.Assertions.assertThat;
 
-/** What reconciliation reads from the ledger, over real HTTP and against a real PostgreSQL. */
+/** What reconciliation and auditors read from the ledger, over real HTTP and against a real PostgreSQL. */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = "spring.kafka.listener.auto-startup=false")
 @Import(PostgresTestConfig.class)
 class LedgerExportTest {
 
     private static final String ENTRIES = "/api/v1/ledger/entries";
     private static final String CHECK = "/api/v1/ledger/balances/check";
+    private static final String ACCOUNTS = "/api/v1/ledger/accounts";
 
     @Autowired
     private TestRestTemplate anonymous;
@@ -57,8 +59,8 @@ class LedgerExportTest {
     }
 
     @Test
-    void bothNeedTheScopeToReadTheLedger() {
-        for (String path : List.of(ENTRIES, CHECK)) {
+    void allNeedTheScopeToReadTheLedger() {
+        for (String path : List.of(ENTRIES, CHECK, ACCOUNTS)) {
             assertThat(status(anonymous, path)).as(path).isEqualTo(401);
             assertThat(status(as(anonymous, "alice", "orders:operate", "payments:operate"), path)).as(path).isEqualTo(403);
             assertThat(status(auditor, path)).as(path).isEqualTo(200);
@@ -128,9 +130,22 @@ class LedgerExportTest {
                 Map.of("currency", "USD", "total", "0", "entries", 0, "entriesTotal", "5.0000", "entriesCount", 1));
     }
 
+    @Test
+    void showsTheBalanceOfEveryAccountPerCurrency() {
+        settle("10.25", "USD");
+        settle("20", "USD");
+        settle("7", "EUR");
+
+        assertThat(read(ACCOUNTS)).containsExactly(
+                Map.of("currency", "EUR", "account", "PROVIDER_RECEIVABLE", "balance", "7.0000"),
+                Map.of("currency", "EUR", "account", "SALES", "balance", "-7.0000"),
+                Map.of("currency", "USD", "account", "PROVIDER_RECEIVABLE", "balance", "30.2500"),
+                Map.of("currency", "USD", "account", "SALES", "balance", "-30.2500"));
+    }
+
     /** Nothing writes refunds yet. The journal has a place for them, and the settled payments stay as they are. */
     @Test
-    void aRefundWouldChangeTheBalanceButNotTheSettledPayments() {
+    void aRefundWouldChangeTheAccountsButNotTheSettledPayments() {
         UUID paymentId = settle("30", "USD");
         jdbc.update("""
                 WITH refund AS (
@@ -143,6 +158,10 @@ class LedgerExportTest {
 
         assertThat(read(ENTRIES)).singleElement().satisfies(entry ->
                 assertThat(entry).containsEntry("paymentId", paymentId.toString()).containsEntry("amount", "30.0000"));
+        assertThat(read(ACCOUNTS)).containsExactly(
+                Map.of("currency", "USD", "account", "PROVIDER_RECEIVABLE", "balance", "17.5000"),
+                Map.of("currency", "USD", "account", "REFUNDS", "balance", "12.5000"),
+                Map.of("currency", "USD", "account", "SALES", "balance", "-30.0000"));
         assertThat(read(CHECK)).containsExactly(
                 Map.of("currency", "USD", "total", "17.5000", "entries", 2, "entriesTotal", "17.5000", "entriesCount", 2));
     }
@@ -160,6 +179,8 @@ class LedgerExportTest {
                 Map<String, Object> usd = read(CHECK).getFirst();
                 assertThat(usd.get("entriesTotal")).isEqualTo(usd.get("total"));
                 assertThat(usd.get("entriesCount")).isEqualTo(usd.get("entries"));
+                assertThat(read(ACCOUNTS).stream().map(account -> new BigDecimal((String) account.get("balance")))
+                        .reduce(BigDecimal.ZERO, BigDecimal::add)).as("the sum of all accounts").isZero();
             } while (!settlements.isDone());
             settlements.get();
         }
