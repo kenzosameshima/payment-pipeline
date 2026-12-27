@@ -1,0 +1,19 @@
+package com.example.orders.api;
+
+import com.example.httpsecurity.AccessRules;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpMethod;
+
+/** The scopes the API's routes need. A route that is not here is denied. Whose order it is, OrderService checks. */
+@Configuration(proxyBeanMethods = false)
+class AccessConfig {
+
+    @Bean
+    AccessRules accessRules() {
+        return new AccessRules()
+                .allow(HttpMethod.POST, "/api/v1/orders", "orders:write")
+                .allow(HttpMethod.GET, "/api/v1/orders", "orders:operate")
+                .allow(HttpMethod.GET, "/api/v1/orders/{id}", "orders:read", "orders:operate");
+    }
+}

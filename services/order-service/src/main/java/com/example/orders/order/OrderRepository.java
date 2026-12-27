@@ -22,7 +22,7 @@ import java.util.stream.Collectors;
 public class OrderRepository {
 
     private static final String COLUMNS = """
-            id, idempotency_key, request_fingerprint, amount, currency, status, failure_reason, payment_id,
+            id, owner, idempotency_key, request_fingerprint, amount, currency, status, failure_reason, payment_id,
             deadline_at, attempts, void_payment_pending, release_stock_pending, created_at, updated_at""";
 
     private final JdbcClient jdbc;
@@ -32,20 +32,21 @@ public class OrderRepository {
     }
 
     /**
-     * Inserts the order unless the idempotency key is taken. Returns false if it was. A concurrent request with
-     * the same key waits on the unique index until the first transaction finishes: if that commits this returns
+     * Inserts the order unless its owner has used the idempotency key. Returns false if so. A concurrent request with
+     * the same owner and key waits on the unique index until the first transaction finishes: if that commits this returns
      * false and the caller replays the existing order, if it rolls back this call inserts the order itself.
      */
     public boolean insert(Order order) {
         return jdbc.sql("""
-                        INSERT INTO orders (id, idempotency_key, request_fingerprint, amount, currency, status, failure_reason,
+                        INSERT INTO orders (id, owner, idempotency_key, request_fingerprint, amount, currency, status, failure_reason,
                                             payment_id, deadline_at, attempts, void_payment_pending, release_stock_pending,
                                             created_at, updated_at)
-                        VALUES (:id, :key, :fingerprint, :amount, :currency, :status, :failureReason,
+                        VALUES (:id, :owner, :key, :fingerprint, :amount, :currency, :status, :failureReason,
                                 :paymentId, :deadlineAt, :attempts, :voidPending, :releasePending, :createdAt, :updatedAt)
-                        ON CONFLICT (idempotency_key) DO NOTHING
+                        ON CONFLICT (owner, idempotency_key) DO NOTHING
                         """)
                 .param("id", order.id())
+                .param("owner", order.owner())
                 .param("key", order.idempotencyKey())
                 .param("fingerprint", order.fingerprint())
                 .param("amount", order.amount())
@@ -102,8 +103,17 @@ public class OrderRepository {
                 .optional();
     }
 
-    public Optional<Order> findByIdempotencyKey(String key) {
-        return jdbc.sql("SELECT " + COLUMNS + " FROM orders WHERE idempotency_key = :key")
+    /** Whether the key was used by an order that has no owner, because it was placed before orders had one. */
+    public boolean existsWithoutOwner(String key) {
+        return jdbc.sql("SELECT EXISTS (SELECT 1 FROM orders WHERE owner IS NULL AND idempotency_key = :key)")
+                .param("key", key)
+                .query(Boolean.class)
+                .single();
+    }
+
+    public Optional<Order> findByIdempotencyKey(String owner, String key) {
+        return jdbc.sql("SELECT " + COLUMNS + " FROM orders WHERE owner = :owner AND idempotency_key = :key")
+                .param("owner", owner)
                 .param("key", key)
                 .query(OrderRepository::map)
                 .optional();
@@ -176,6 +186,7 @@ public class OrderRepository {
     private static Order map(ResultSet rs, int row) throws SQLException {
         return new Order(
                 rs.getObject("id", UUID.class),
+                rs.getString("owner"),
                 rs.getString("idempotency_key"),
                 rs.getString("request_fingerprint"),
                 rs.getObject("amount", BigDecimal.class),

@@ -1,5 +1,6 @@
 package com.example.orders.saga;
 
+import com.example.httpsecurity.Caller;
 import com.example.orders.api.CreateOrderRequest;
 import com.example.orders.api.CreateOrderRequest.ItemRequest;
 import com.example.orders.order.Order;
@@ -18,6 +19,7 @@ import java.math.BigDecimal;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -283,7 +285,7 @@ class OrderSagaTimeoutTest {
     private UUID placed() {
         CreateOrderRequest request = new CreateOrderRequest(
                 List.of(new ItemRequest("WIDGET-1", 2), new ItemRequest("GADGET-9", 1)), new BigDecimal("125.50"), "USD");
-        return orders.place(request, "key-" + UUID.randomUUID()).id();
+        return orders.place(new Caller("alice", Set.of()), request, "key-" + UUID.randomUUID()).id();
     }
 
     /** An order that has been paid for and stocked, and is waiting for its settlement. */

@@ -1,5 +1,6 @@
 package com.example.orders.order;
 
+import com.example.httpsecurity.Caller;
 import com.example.messaging.MessagingTime;
 import com.example.orders.api.CreateOrderRequest;
 import com.example.orders.api.OrderResponse;
@@ -45,11 +46,12 @@ public class OrderService {
     }
 
     /**
-     * Places an order, once per idempotency key. The same key with the same request returns the existing order, so
-     * a client can retry a request whose response it lost; the same key with a different request is refused.
+     * Places an order for the caller, once per idempotency key. The same key with the same request returns the existing
+     * order, so a client can retry a request whose response it lost; the same key with a different request is refused.
+     * Keys are the caller's own: another caller's use of the same key has nothing to do with this one.
      */
     @Transactional
-    public OrderResponse place(CreateOrderRequest request, String idempotencyKey) {
+    public OrderResponse place(Caller caller, CreateOrderRequest request, String idempotencyKey) {
         if (!CurrencyDecimals.allow(request.amount(), request.currency())) {
             throw new InvalidOrderException("The amount " + request.amount().toPlainString() + " is not possible in " + request.currency()
                     + ": it has too many decimals, or the currency is not a known one");
@@ -58,13 +60,18 @@ public class OrderService {
         BigDecimal amount = request.amount().setScale(AMOUNT_SCALE);
         String fingerprint = fingerprint(request.currency(), amount, items);
 
+        if (orders.existsWithoutOwner(idempotencyKey)) {
+            // Used before keys belonged to a caller. This may be a late retry or somebody else, and nothing can tell which.
+            throw new IdempotencyKeyReusedException(idempotencyKey);
+        }
+
         OffsetDateTime now = MessagingTime.now();
-        Order order = Order.placed(UUID.randomUUID(), idempotencyKey, fingerprint, amount, request.currency(),
+        Order order = Order.placed(UUID.randomUUID(), caller.subject(), idempotencyKey, fingerprint, amount, request.currency(),
                 now, now.plus(properties.timeouts().payment()));
 
         if (!orders.insert(order)) {
             // The key is taken. The first request has committed (a concurrent one made this insert wait for it).
-            Order existing = orders.findByIdempotencyKey(idempotencyKey)
+            Order existing = orders.findByIdempotencyKey(caller.subject(), idempotencyKey)
                     .orElseThrow(() -> new IllegalStateException("Idempotency key " + idempotencyKey + " is taken but its order cannot be read"));
             if (!existing.fingerprint().equals(fingerprint)) {
                 throw new IdempotencyKeyReusedException(idempotencyKey);
@@ -78,9 +85,15 @@ public class OrderService {
         return OrderResponse.of(order, items);
     }
 
+    /**
+     * An order of the caller's, or any order for an operator. Somebody else's order is reported as not found, exactly
+     * like one that does not exist, so that ids cannot be tried out to see which are orders.
+     */
     @Transactional(readOnly = true)
-    public OrderResponse get(UUID id) {
-        Order order = orders.findById(id).orElseThrow(() -> new OrderNotFoundException(id));
+    public OrderResponse get(Caller caller, UUID id) {
+        Order order = orders.findById(id)
+                .filter(found -> caller.subject().equals(found.owner()) || caller.has("orders:operate"))
+                .orElseThrow(() -> new OrderNotFoundException(id));
         return OrderResponse.of(order, orders.items(id));
     }
 

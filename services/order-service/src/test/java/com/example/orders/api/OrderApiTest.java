@@ -27,6 +27,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
+import static com.example.httpsecurity.test.TestTokens.as;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /** The HTTP API against a real PostgreSQL. The relay, listener and timeout scan are off: only the API is in play. */
@@ -42,13 +43,18 @@ class OrderApiTest {
     private static final String ORDER = """
             {"items":[{"sku":"WIDGET-1","quantity":2},{"sku":"GADGET-9","quantity":1}],"amount":"125.5","currency":"USD"}""";
 
-    @Autowired
+    /** Sends every request with a token that may do everything; who may do what is in OrderAccessTest. */
     private TestRestTemplate http;
 
     @Autowired
     private JdbcTemplate jdbc;
 
     private ScheduledExecutorService scheduler;
+
+    @Autowired
+    void callAsSomebodyWhoMayDoEverything(TestRestTemplate anonymous) {
+        http = as(anonymous, "olga", "orders:write", "orders:read", "orders:operate", "metrics:read");
+    }
 
     @Autowired
     void useTheSchedulerOf(ThreadPoolTaskScheduler taskScheduler) {
