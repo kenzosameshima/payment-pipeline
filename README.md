@@ -31,6 +31,10 @@ authorize payment --> reserve stock --> settle payment --> CONFIRMED
 If a step fails or never answers, the earlier steps are compensated. Settlement is the point of no return: it is
 retried, never undone. See [ADR 0003](docs/adr/0003-order-saga.md).
 
+The payment service asks an external payment provider, here a simulator, to hold, take and release the money. If an
+answer is lost it asks again with the same idempotency key, so the money moves once. See
+[ADR 0005](docs/adr/0005-payment-provider.md).
+
 ## Repository layout
 
 | Path | Purpose |
@@ -38,10 +42,11 @@ retried, never undone. See [ADR 0003](docs/adr/0003-order-saga.md).
 | `libs/messaging` | Shared building blocks: transactional outbox, processed-message record for exactly-once effects, retries and dead letters (Spring Boot auto-configuration) |
 | `services/order-service` | Takes orders and drives each one through payment and stock as a saga, with compensation and timeouts (own PostgreSQL) |
 | `services/payment-service` | Payment creation, authorization, settlement, declining and voiding; an HTTP API and a command consumer; publishes payment events (own PostgreSQL) |
+| `services/provider-simulator` | Stands in for an external payment provider, with faults on demand; development and tests only |
 | `services/inventory-service` | Stock per SKU and all-or-nothing reservations for orders, driven by commands (own PostgreSQL) |
 | `services/ledger-service` | Consumes payment events and keeps settled totals per currency, exactly once, with bounded retries and a dead-letter topic (own PostgreSQL) |
 | `docs/adr` | Architecture decision records |
-| `docker-compose.yml` | The local stack: the four services, their four PostgreSQL databases, Redpanda and Redpanda Console |
+| `docker-compose.yml` | The local stack: the four services, the payment provider simulator, their four PostgreSQL databases, Redpanda and Redpanda Console |
 
 ## Running locally
 
@@ -59,6 +64,7 @@ docker compose up --build
 |------|-------|
 | Order API | http://localhost:8083 |
 | Payment API | http://localhost:8080 |
+| Payment provider simulator | http://localhost:8090 |
 | Ledger balances | http://localhost:8081/api/v1/ledger/balances |
 | Inventory (stock) | http://localhost:8082/api/v1/stock |
 | Redpanda Console | http://localhost:8089 |
@@ -76,4 +82,4 @@ curl localhost:8081/api/v1/ledger/balances      # the settled payment appears he
 
 Each service has its own README: [order](services/order-service/README.md),
 [payment](services/payment-service/README.md), [inventory](services/inventory-service/README.md),
-[ledger](services/ledger-service/README.md), [messaging library](libs/messaging/README.md).
+[ledger](services/ledger-service/README.md), [provider simulator](services/provider-simulator/README.md), [messaging library](libs/messaging/README.md).
