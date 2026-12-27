@@ -13,6 +13,8 @@ import java.time.Duration;
  *                       this ends, so it must be longer than a call can take
  * @param maxBackoff     the longest wait between two attempts
  * @param httpWait       how long an HTTP request waits for an answer another request or the worker is getting
+ * @param maxConcurrentCalls how many calls one instance's worker makes at the same time. Together with how long the
+ *                       provider takes, it limits how many operations a second an instance can carry out
  */
 @ConfigurationProperties(prefix = "payments.provider")
 public record ProviderProperties(
@@ -22,11 +24,14 @@ public record ProviderProperties(
         @DefaultValue("15s") Duration lease,
         @DefaultValue("30s") Duration maxBackoff,
         @DefaultValue("6s") Duration httpWait,
-        @DefaultValue("8") int batchSize) {
+        @DefaultValue("32") int maxConcurrentCalls) {
 
     public ProviderProperties {
         if (baseUrl == null || baseUrl.isBlank()) {
             throw new IllegalArgumentException("payments.provider.base-url is required");
+        }
+        if (maxConcurrentCalls < 1) {
+            throw new IllegalArgumentException("payments.provider.max-concurrent-calls must be at least 1");
         }
         if (lease.compareTo(connectTimeout.plus(readTimeout)) <= 0) {
             throw new IllegalArgumentException("payments.provider.lease must be longer than connect-timeout and read-timeout together");

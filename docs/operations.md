@@ -50,7 +50,7 @@ database by hand. Afterwards run the [reconciliation](../tools/reconciliation/RE
 A service answers late or not at all, and orders are being cancelled for it. The status in the alert names the step:
 `AWAITING_PAYMENT` and `AWAITING_SETTLEMENT` wait for the payment service, `AWAITING_STOCK` for the inventory service,
 `CANCELLING` for either. Look at the dashboard in this order: is the service up, does an outbox lag behind, does the
-provider answer. If everything is up, the load is too high.
+provider answer. If everything is up, the load is too high; see [the load test](../tests/load/README.md).
 
 ### OutboxStuck
 
