@@ -126,6 +126,6 @@ class OutboxRelayTest {
     }
 
     private static OutboxRecord record(long id, String type) {
-        return new OutboxRecord(id, UUID.randomUUID(), UUID.randomUUID(), "payment.events", type, "{}", OffsetDateTime.now());
+        return new OutboxRecord(id, UUID.randomUUID(), UUID.randomUUID(), "payment.events", type, "{}", null, OffsetDateTime.now());
     }
 }

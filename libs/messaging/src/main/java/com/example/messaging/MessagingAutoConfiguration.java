@@ -13,8 +13,11 @@ import com.example.messaging.outbox.OutboxPurger;
 import com.example.messaging.outbox.OutboxRelay;
 import com.example.messaging.outbox.OutboxRepository;
 import com.example.messaging.outbox.OutboxWriter;
+import com.example.observability.ObservabilityAutoConfiguration;
+import com.example.observability.Traces;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.MeterRegistry;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
@@ -51,6 +54,7 @@ import org.springframework.transaction.support.TransactionTemplate;
         JdbcClientAutoConfiguration.class,
         JacksonAutoConfiguration.class,
         KafkaAutoConfiguration.class,
+        ObservabilityAutoConfiguration.class,
         TransactionAutoConfiguration.class},
         // By name: the actuator is optional here, but its MeterRegistry must exist before the metrics beans are considered.
         afterName = {
@@ -77,8 +81,8 @@ public class MessagingAutoConfiguration {
         @Bean
         @ConditionalOnBean({OutboxRepository.class, ObjectMapper.class})
         @ConditionalOnMissingBean
-        OutboxWriter outboxWriter(OutboxRepository repository, ObjectMapper objectMapper) {
-            return new OutboxWriter(repository, objectMapper);
+        OutboxWriter outboxWriter(OutboxRepository repository, ObjectMapper objectMapper, ObjectProvider<Traces> traces) {
+            return new OutboxWriter(repository, objectMapper, traces.getIfAvailable(() -> Traces.NONE));
         }
 
         @Bean
@@ -91,8 +95,8 @@ public class MessagingAutoConfiguration {
         @Bean
         @ConditionalOnBean(KafkaTemplate.class)
         @ConditionalOnMissingBean
-        OutboxPublisher outboxPublisher(KafkaTemplate<String, String> kafka, OutboxProperties properties) {
-            return new KafkaOutboxPublisher(kafka, properties);
+        OutboxPublisher outboxPublisher(KafkaTemplate<String, String> kafka, ObjectProvider<Traces> traces, OutboxProperties properties) {
+            return new KafkaOutboxPublisher(kafka, traces.getIfAvailable(() -> Traces.NONE), properties);
         }
 
         @Bean

@@ -37,6 +37,7 @@ started or killed. When a test fails, the end of each log is printed as well.
 | `RefundIT` (return) | Nothing breaks. An operator refunds a confirmed order | The refund and the release of the stock are steps of the same saga |
 | `RefundIT` (crash) | The provider has refunded payments, their answers are lost, and the payment service is killed before it knows | As for a capture: the intent is committed first, and asking again with the same key does not refund again |
 | `RefundIT` (cancelled) | The payment service dies after a capture nobody heard of, and an operator cancels the order while it is down. The void is refused, and the operator refunds the order | The order is not closed before the payment service has answered, and the saga remembers that the money was taken |
+| `TraceIT` | Answers of the provider are lost, so calls are made again | Every message and provider operation of an order stores the same trace |
 | `ReconciliationIT` | A ledger entry is moved to a payment nobody knows, then put back | The [reconciliation](../../tools/reconciliation/README.md) reports the lost settlement and the entry without a payment |
 
 Every test ends with the same check (`Orders.assertConsistent`). It first waits until no message is unhandled, no outbox

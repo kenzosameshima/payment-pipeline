@@ -20,8 +20,9 @@ public class ProviderClient {
 
     private final RestClient http;
 
-    public ProviderClient(ProviderProperties properties) {
-        this.http = RestClient.builder()
+    /** @param builder Spring Boot's, so that calls are measured and are steps of the trace they are made in */
+    public ProviderClient(ProviderProperties properties, RestClient.Builder builder) {
+        this.http = builder
                 .baseUrl(properties.baseUrl())
                 .requestFactory(ClientHttpRequestFactoryBuilder.jdk().build(ClientHttpRequestFactorySettings.defaults()
                         .withConnectTimeout(properties.connectTimeout())

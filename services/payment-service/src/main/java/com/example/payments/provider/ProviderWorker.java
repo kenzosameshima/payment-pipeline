@@ -1,15 +1,18 @@
 package com.example.payments.provider;
 
+import com.example.observability.Traces;
 import com.example.payments.domain.Payment;
 import com.example.payments.provider.ProviderOperation.Kind;
 import com.example.payments.repository.PaymentRepository;
 import com.example.payments.service.PaymentMetrics;
+import io.micrometer.tracing.Span;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
@@ -35,15 +38,17 @@ public class ProviderWorker {
     private final ProviderAnswers answers;
     private final ProviderProperties properties;
     private final PaymentMetrics metrics;
+    private final Traces traces;
 
     public ProviderWorker(ProviderOperations operations, PaymentRepository payments, ProviderClient provider,
-                          ProviderAnswers answers, ProviderProperties properties, PaymentMetrics metrics) {
+                          ProviderAnswers answers, ProviderProperties properties, PaymentMetrics metrics, Traces traces) {
         this.operations = operations;
         this.payments = payments;
         this.provider = provider;
         this.answers = answers;
         this.properties = properties;
         this.metrics = metrics;
+        this.traces = traces;
     }
 
     /** Sends the operations that are ready, at the same time, and returns how many there were. */
@@ -80,7 +85,13 @@ public class ProviderWorker {
         }
     }
 
+    /** Every attempt is a step of the trace that asked for the operation, however much later it is made. */
     private void attempt(ProviderOperation operation) {
+        traces.resume(operation.traceparent(), "provider " + operation.kind().name().toLowerCase(Locale.ROOT), Span.Kind.CLIENT,
+                () -> callAndApply(operation));
+    }
+
+    private void callAndApply(ProviderOperation operation) {
         try {
             Payment payment = payments.findById(operation.paymentId()).orElseThrow();
             ProviderAnswer answer = provider.send(operation, payment);

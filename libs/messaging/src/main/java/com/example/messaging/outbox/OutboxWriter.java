@@ -1,6 +1,7 @@
 package com.example.messaging.outbox;
 
 import com.example.messaging.MessagingTime;
+import com.example.observability.Traces;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.transaction.annotation.Propagation;
@@ -19,10 +20,12 @@ public class OutboxWriter {
 
     private final OutboxRepository repository;
     private final ObjectMapper objectMapper;
+    private final Traces traces;
 
-    public OutboxWriter(OutboxRepository repository, ObjectMapper objectMapper) {
+    public OutboxWriter(OutboxRepository repository, ObjectMapper objectMapper, Traces traces) {
         this.repository = repository;
         this.objectMapper = objectMapper;
+        this.traces = traces;
     }
 
     /**
@@ -34,7 +37,7 @@ public class OutboxWriter {
      */
     @Transactional(propagation = Propagation.MANDATORY)
     public void record(UUID eventId, String topic, UUID key, String eventType, Object payload) {
-        repository.insert(eventId, key, topic, eventType, serialize(eventType, payload), MessagingTime.now());
+        repository.insert(eventId, key, topic, eventType, serialize(eventType, payload), traces.current(), MessagingTime.now());
     }
 
     private String serialize(String eventType, Object payload) {

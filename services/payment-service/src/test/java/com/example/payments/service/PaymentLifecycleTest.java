@@ -2,6 +2,7 @@ package com.example.payments.service;
 
 import com.example.messaging.outbox.OutboxRepository;
 import com.example.messaging.outbox.OutboxWriter;
+import com.example.observability.ObservabilityAutoConfiguration;
 import com.example.payments.config.JacksonConfig;
 import com.example.payments.config.PaymentConfig;
 import com.example.payments.domain.Payment;
@@ -34,7 +35,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @Import({PostgresTestConfig.class, PaymentLifecycle.class, PaymentMetrics.class, SimpleMeterRegistry.class,
         PaymentEvents.class, OutboxWriter.class, OutboxRepository.class, JacksonConfig.class, PaymentConfig.class})
-@ImportAutoConfiguration(JdbcClientAutoConfiguration.class)
+@ImportAutoConfiguration({JdbcClientAutoConfiguration.class, ObservabilityAutoConfiguration.class})
 class PaymentLifecycleTest {
 
     @Autowired
