@@ -73,6 +73,29 @@ in the order they were sent: a compensation cannot overtake the step it undoes.
 (undone), or `NEEDS_ATTENTION` (automation has given up). The status and the reason are on the order, and
 `orders_by_status{status="NEEDS_ATTENTION"}` is the metric to alert on.
 
+**An operator retries or closes, and nothing else.** `NEEDS_ATTENTION` would otherwise be a dead end unless a late answer
+turned up.
+
+- *Retry* puts the order back where it was waiting, `CANCELLING` if a compensation is pending and `AWAITING_SETTLEMENT` if
+  not, and sends the same commands again. It needs no logic of its own: the participants are idempotent by state, and the
+  existing answers and timeouts finish the order or bring it back.
+- *Resolve as CONFIRMED* closes the order after a person has checked the payment. It is refused while a compensation is
+  pending. That is enough: an order reaches `NEEDS_ATTENTION` with nothing pending only from the settlement, before anything
+  was undone, because the last confirmed compensation makes it `CANCELLED`.
+- *Resolve as CANCELLED with nothing pending* starts the usual compensation instead of closing the order. The settlement may
+  have happened or still happen, and the void finds out: it is applied after the settlement, waits for a capture that has
+  no answer ([ADR 0005](0005-payment-provider.md)), and is refused if the money was taken. Then the order is back in `NEEDS_ATTENTION` with the void
+  pending.
+- *Resolve as CANCELLED with a compensation pending* closes the order at once. This is how an order whose void was refused
+  ends after its refund. The stock is released again, which is safe to repeat; the payment is left to the person.
+- Both take the order's lock, so two operators, or an operator and a late answer, take turns, and the second finds the order
+  no longer in `NEEDS_ATTENTION`. After an order is closed every later answer is ignored.
+- Who did what, and why, is written to `order_interventions` in the same transaction and never changed.
+
+The saga cannot check what the operator says about the payment of an order it closes at once. A `PaymentSettled` that arrives
+after that is ignored, so an order closed without its refund has been paid for. The reconciliation checks those orders: it
+reads the orders' export and compares them with their payments.
+
 ## Consequences
 
 - **The client sees an asynchronous order.** `POST /orders` answers `202 Accepted` once the order and its first
