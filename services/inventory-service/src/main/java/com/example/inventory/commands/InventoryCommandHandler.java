@@ -51,6 +51,9 @@ public class InventoryCommandHandler {
         DUPLICATE
     }
 
+    /** reservations.reason is VARCHAR(500); an order can be short of more SKUs than fit. */
+    private static final int MAX_REASON_LENGTH = 500;
+
     private final ProcessedMessages processedMessages;
     private final InventoryRepository inventory;
     private final InventoryEvents events;
@@ -84,7 +87,7 @@ public class InventoryCommandHandler {
         OffsetDateTime now = MessagingTime.now();
 
         if (!shortages.isEmpty()) {
-            String reason = "Insufficient stock: " + String.join("; ", shortages);
+            String reason = limit("Insufficient stock: " + String.join("; ", shortages));
             inventory.insertReservation(command.orderId(), ReservationStatus.REJECTED, reason, now);
             events.record(InventoryEventType.STOCK_RESERVATION_FAILED, command.orderId(), items, reason);
             return Outcome.REJECTED;
@@ -151,5 +154,9 @@ public class InventoryCommandHandler {
             }
         }
         return shortages;
+    }
+
+    private static String limit(String reason) {
+        return reason.length() <= MAX_REASON_LENGTH ? reason : reason.substring(0, MAX_REASON_LENGTH - 1) + "…";
     }
 }
