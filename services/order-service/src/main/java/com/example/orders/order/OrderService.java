@@ -50,6 +50,10 @@ public class OrderService {
      */
     @Transactional
     public OrderResponse place(CreateOrderRequest request, String idempotencyKey) {
+        if (!CurrencyDecimals.allow(request.amount(), request.currency())) {
+            throw new InvalidOrderException("The amount " + request.amount().toPlainString() + " is not possible in " + request.currency()
+                    + ": it has too many decimals, or the currency is not a known one");
+        }
         List<OrderItem> items = merge(request.items());
         BigDecimal amount = request.amount().setScale(AMOUNT_SCALE);
         String fingerprint = fingerprint(request.currency(), amount, items);
