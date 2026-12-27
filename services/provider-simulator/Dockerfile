@@ -13,6 +13,8 @@ COPY services/payment-service/pom.xml services/payment-service/pom.xml
 COPY services/ledger-service/pom.xml services/ledger-service/pom.xml
 COPY services/inventory-service/pom.xml services/inventory-service/pom.xml
 COPY services/order-service/pom.xml services/order-service/pom.xml
+COPY tools/reconciliation/pom.xml tools/reconciliation/pom.xml
+COPY tests/system/pom.xml tests/system/pom.xml
 COPY services/provider-simulator/src services/provider-simulator/src
 RUN --mount=type=cache,target=/root/.m2 mvn -B -q -pl services/provider-simulator package -DskipTests
 
