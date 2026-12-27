@@ -11,6 +11,9 @@ class AccessConfig {
 
     @Bean
     AccessRules accessRules() {
-        return new AccessRules().allow(HttpMethod.GET, "/api/v1/ledger/balances", "ledger:read");
+        return new AccessRules()
+                .allow(HttpMethod.GET, "/api/v1/ledger/balances", "ledger:read")
+                .allow(HttpMethod.GET, "/api/v1/ledger/balances/check", "ledger:read")
+                .allow(HttpMethod.GET, "/api/v1/ledger/entries", "ledger:read");
     }
 }

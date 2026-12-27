@@ -211,6 +211,14 @@ class OrderOperatorApiTest {
         assertThat(get(alice, "export").getStatusCode().value()).isEqualTo(403);
     }
 
+    @Test
+    void theReconciliationMayExportAndNothingElse() {
+        TestRestTemplate reconciliation = as(anonymous, "reconciliation", "reconciliation:read");
+
+        assertThat(get(reconciliation, "export").getStatusCode().value()).isEqualTo(200);
+        assertThat(get(reconciliation, UUID.randomUUID().toString()).getStatusCode().value()).isEqualTo(403);
+    }
+
     // ---- access --------------------------------------------------------------------------------------------------
 
     @Test
