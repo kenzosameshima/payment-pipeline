@@ -72,14 +72,20 @@ Topic `inventory.events`, **keyed by `orderId`**. Headers: `event-id` and `event
 
 Reservations are made by commands, not over HTTP. The HTTP API is for looking at stock and restocking it.
 
-| Request | Does |
-|---------|------|
-| `GET /api/v1/stock` | All stock levels |
-| `GET /api/v1/stock/{sku}` | One level, or 404 |
-| `PUT /api/v1/stock/{sku}` with `{"available": 50}` | Sets the **free** quantity (creating the SKU if needed). Stock reserved for orders is left alone. 400 for a negative or missing quantity |
+| Request | Scope | Does |
+|---------|-------|------|
+| `GET /api/v1/stock` | `stock:read` or `stock:operate` | All stock levels |
+| `GET /api/v1/stock/{sku}` | `stock:read` or `stock:operate` | One level, or 404 |
+| `PUT /api/v1/stock/{sku}` with `{"available": 50}` | `stock:operate` | Sets the **free** quantity (creating the SKU if needed). Stock reserved for orders is left alone. 400 for a negative or missing quantity |
+
+Every request needs a token: `401` without one, `403` without the scope or for a route that has no rule. Tokens and their
+configuration are described in the [http-security library](../../libs/http-security/README.md); the reasons are in
+[ADR 0004](../../docs/adr/0004-http-authentication.md). The service does not start without a key and an issuer to verify tokens with.
 
 ```bash
-curl -X PUT localhost:8082/api/v1/stock/WIDGET-1 -H 'Content-Type: application/json' -d '{"available": 50}'
+TOKEN=$(scripts/dev-token.sh olga stock:operate)      # from the repository root, for the local stack only
+curl -X PUT localhost:8082/api/v1/stock/WIDGET-1 -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"available": 50}'
 # {"sku":"WIDGET-1","available":50,"reserved":0}
 ```
 
@@ -90,7 +96,8 @@ curl -X PUT localhost:8082/api/v1/stock/WIDGET-1 -H 'Content-Type: application/j
 one), `messaging_consumer_attempt_failures_total` and `messaging_consumer_dead_lettered_total` (a dead letter needs a
 person; to reprocess one after fixing the cause, republish its body to `inventory.commands`).
 
-Endpoints: `/actuator/health/liveness`, `/actuator/health/readiness`, `/actuator/prometheus`.
+Endpoints: `/actuator/health/liveness` and `/actuator/health/readiness` (public), `/actuator/prometheus` (needs a token with
+the scope `metrics:read`).
 
 ## Running and testing
 
@@ -104,7 +111,7 @@ docker compose up --build inventory-service     # also starts its database and R
 | `InventoryCommandParserTest` | What is accepted and rejected: unknown types, bad quantities, repeated SKUs summed, too many items |
 | `InventoryCommandHandlerTest` | Real PostgreSQL: reservation, all-or-nothing refusal, unknown SKU, redelivery, 20 concurrent deliveries, claim released after a failure, release and its tombstone, **30 orders competing for 10 units reserve exactly 10**, 40 orders in opposite item orders do not deadlock, and the schema refusing a negative level |
 | `InventoryCommandConsumerTest` | Real PostgreSQL and Redpanda: commands in, events out; a redelivered command produces no more events; malformed and unknown commands are dead-lettered while later ones still run |
-| `StockControllerTest` | Setting, reading and listing stock; restocking keeps what is reserved; validation |
+| `StockControllerTest` | Setting, reading and listing stock; restocking keeps what is reserved; validation; who may read and set stock, a route without a rule, no start without a key |
 
 Removing the row lock makes exactly the two contention tests fail (one on the database's own `CHECK`, one on a real
 deadlock), which is how those tests were shown to be able to fail.
