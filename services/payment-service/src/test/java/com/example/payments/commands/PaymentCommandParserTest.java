@@ -28,9 +28,10 @@ class PaymentCommandParserTest {
     }
 
     @Test
-    void parsesSettleAndVoidWithoutAnAmount() {
+    void parsesSettleVoidAndRefundWithoutAnAmount() {
         assertThat(parser.parse(simple("SettlePayment")).type()).isEqualTo(CommandType.SETTLE_PAYMENT);
         assertThat(parser.parse(simple("VoidPayment")).type()).isEqualTo(CommandType.VOID_PAYMENT);
+        assertThat(parser.parse(simple("RefundPayment")).type()).isEqualTo(CommandType.REFUND_PAYMENT);
     }
 
     @Test
@@ -42,9 +43,9 @@ class PaymentCommandParserTest {
 
     @Test
     void rejectsAnUnknownCommandTypeBecauseDroppingItWouldLeaveTheSenderWaiting() {
-        assertThatThrownBy(() -> parser.parse(simple("RefundPayment")))
+        assertThatThrownBy(() -> parser.parse(simple("FreezePayment")))
                 .isInstanceOf(MalformedCommandException.class)
-                .hasMessageContaining("Unknown command type 'RefundPayment'");
+                .hasMessageContaining("Unknown command type 'FreezePayment'");
     }
 
     @Test

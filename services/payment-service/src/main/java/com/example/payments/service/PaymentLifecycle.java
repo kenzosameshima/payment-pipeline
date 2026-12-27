@@ -18,7 +18,7 @@ import java.util.UUID;
  * The payment state machine, and nothing else:
  *
  * <pre>
- * CREATED --authorize--> AUTHORIZED --settle--> SETTLED
+ * CREATED --authorize--> AUTHORIZED --settle--> SETTLED --refund--> REFUNDED
  *    |                       |
  *    +--decline--> DECLINED  +--void--> VOIDED   (void is also allowed from CREATED)
  * </pre>
@@ -113,6 +113,17 @@ public class PaymentLifecycle {
         payment.setUpdatedAt(now);
 
         return saveAndRecord(payment, PaymentStatus.VOIDED, PaymentEventType.PAYMENT_VOIDED, null);
+    }
+
+    public Payment refund(Payment payment) {
+        require(payment, "Only SETTLED payments can be refunded", PaymentStatus.SETTLED);
+
+        OffsetDateTime now = MessagingTime.now();
+        payment.setStatus(PaymentStatus.REFUNDED);
+        payment.setRefundedAt(now);
+        payment.setUpdatedAt(now);
+
+        return saveAndRecord(payment, PaymentStatus.REFUNDED, PaymentEventType.PAYMENT_REFUNDED, null);
     }
 
     private Payment saveAndRecord(Payment payment, PaymentStatus newStatus, PaymentEventType event, String reason) {

@@ -65,6 +65,7 @@ class PaymentAccessTest {
         assertThat(status(nobody.create(key(), "ORDER-1"))).isEqualTo(401);
         assertThat(status(nobody.authorize(id, key()))).isEqualTo(401);
         assertThat(status(nobody.settle(id, key()))).isEqualTo(401);
+        assertThat(status(nobody.refund(id, key()))).isEqualTo(401);
     }
 
     @Test
@@ -92,6 +93,10 @@ class PaymentAccessTest {
         assertThat(status(alice.authorize(id, key()))).isEqualTo(200);
         assertThat(status(alice.settle(id, key()))).as("not even its creator settles it").isEqualTo(403);
         assertThat(status(operator.settle(id, key()))).isEqualTo(200);
+        assertThat(status(alice.refund(id, key()))).as("nor refunds it").isEqualTo(403);
+        assertThat(status(new PaymentApi(as(anonymous, "reconciliation", "reconciliation:read")).refund(id, key()))).isEqualTo(403);
+        assertThat(statusOf(id)).isEqualTo("SETTLED");
+        assertThat(status(operator.refund(id, key()))).isEqualTo(200);
     }
 
     @Test

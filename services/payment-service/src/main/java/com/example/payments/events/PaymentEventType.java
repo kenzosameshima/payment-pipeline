@@ -16,7 +16,11 @@ public enum PaymentEventType {
     /** A settlement command could not be applied (the payment is not AUTHORIZED); the state is unchanged. */
     PAYMENT_SETTLEMENT_REJECTED("PaymentSettlementRejected"),
     /** A void command could not be applied (the payment is already SETTLED); the state is unchanged. */
-    PAYMENT_VOID_REJECTED("PaymentVoidRejected");
+    PAYMENT_VOID_REJECTED("PaymentVoidRejected"),
+    /** The settled amount was given back, all of it. */
+    PAYMENT_REFUNDED("PaymentRefunded"),
+    /** A refund could not be made (the payment is not SETTLED, or the provider refused); the state is unchanged. */
+    PAYMENT_REFUND_REJECTED("PaymentRefundRejected");
 
     private final String wireName;
 

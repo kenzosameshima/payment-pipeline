@@ -35,7 +35,13 @@ to void. An authorization that was never sent is cancelled without calling anyon
 **The state machine does not change.** A payment being authorized is `CREATED`, one being settled is `AUTHORIZED`. Its
 events are published when the provider has answered, so consumers need no change.
 
-**HTTP requests wait, but not for ever.** Authorize and settle call the provider inline and answer `200`. If there is no
+**A refund is one more operation, not another mechanism.** It is asked for in the same three steps, once per payment and
+always for the whole amount, so a lost answer neither loses a refund nor makes a second one. Only a `SETTLED` payment can be
+refunded. While a capture has no answer nobody knows whether there is money to give back, so a refund is rejected and not
+queued, and it can never overtake the capture. The payment stays `SETTLED` until the provider has answered, and also if it
+refuses. Who asked, and why, is written to `payment_refund_requests` together with the intent.
+
+**HTTP requests wait, but not for ever.** Authorize, settle and refund call the provider inline and answer `200`. If there is no
 answer the response is `202` with the payment as it was, and the worker carries on. A retry with the same key reports
 the outcome.
 
@@ -48,6 +54,10 @@ the outcome.
   `NEEDS_ATTENTION` and resolves itself when the answer comes.
 - **Payments authorized before this change have no authorization at the provider.** Their settlement is refused, and
   their orders are cancelled. Let orders in flight finish before deploying.
+- **A refused refund is final here.** The same refusal is told every time it is asked for, and the provider is not asked
+  again. The money can then only be given back at the provider itself.
+- **Replace every instance before the first refund.** The version before refunds does not know the status `REFUNDED` or the
+  operation `REFUND`, and fails when it reads one.
 - **The provider here is a simulator** (`services/provider-simulator`). It moves no money and forgets everything,
   idempotency keys included, when it restarts. It must never be deployed as if it were a provider.
 
@@ -64,4 +74,5 @@ the outcome.
 
 `ProviderFailureTest` runs against a real PostgreSQL and the simulator over HTTP: a settlement whose answer is lost, a
 process that dies between the call and its record, an answer applied twice, a provider that is down, refusals, voids that
-cross an unanswered authorization or settlement, workers running at the same time, and no transaction open in the call.
+cross an unanswered authorization or settlement, refunds whose answer is lost, that meet a capture or that are asked for
+at the same time, workers running at the same time, and no transaction open in the call.

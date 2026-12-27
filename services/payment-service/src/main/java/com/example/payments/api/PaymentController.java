@@ -4,6 +4,7 @@ import com.example.httpsecurity.Caller;
 import com.example.payments.api.dto.AuthorizePaymentRequest;
 import com.example.payments.api.dto.CreatePaymentRequest;
 import com.example.payments.api.dto.PaymentResponse;
+import com.example.payments.api.dto.RefundPaymentRequest;
 import com.example.payments.api.dto.SettlePaymentRequest;
 import com.example.payments.domain.PaymentStatus;
 import com.example.payments.service.PaymentService;
@@ -53,6 +54,14 @@ public class PaymentController {
                                                          @Valid @RequestBody SettlePaymentRequest request,
                                                          @RequestHeader("Idempotency-Key") String idempotencyKey) {
         return answered(paymentService.settlePayment(caller, paymentId, request, requireIdempotencyKey(idempotencyKey)), PaymentStatus.AUTHORIZED);
+    }
+
+    @PostMapping("/{paymentId}/refund")
+    public ResponseEntity<PaymentResponse> refundPayment(Caller caller,
+                                                         @PathVariable UUID paymentId,
+                                                         @Valid @RequestBody RefundPaymentRequest request,
+                                                         @RequestHeader("Idempotency-Key") String idempotencyKey) {
+        return answered(paymentService.refundPayment(caller, paymentId, request, requireIdempotencyKey(idempotencyKey)), PaymentStatus.SETTLED);
     }
 
     /** 202 if the payment has not left the state it was in: the provider has not answered yet, and a retry will tell. */

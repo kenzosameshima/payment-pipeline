@@ -55,6 +55,9 @@ public class Payment {
     @Column(name = "voided_at")
     private OffsetDateTime voidedAt;
 
+    @Column(name = "refunded_at")
+    private OffsetDateTime refundedAt;
+
     @Column(name = "decline_reason", length = 255)
     private String declineReason;
 
@@ -156,6 +159,14 @@ public class Payment {
 
     public void setVoidedAt(OffsetDateTime voidedAt) {
         this.voidedAt = voidedAt;
+    }
+
+    public OffsetDateTime getRefundedAt() {
+        return refundedAt;
+    }
+
+    public void setRefundedAt(OffsetDateTime refundedAt) {
+        this.refundedAt = refundedAt;
     }
 
     public String getDeclineReason() {
