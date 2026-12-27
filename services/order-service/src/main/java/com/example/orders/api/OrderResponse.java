@@ -15,7 +15,8 @@ import java.util.UUID;
  * request and every replay of it are identical.
  *
  * @param status        where the order is in its saga; poll it to follow the order
- * @param failureReason why the order was rejected or cancelled, or what needs attention; null otherwise
+ * @param failureReason why the order was rejected or cancelled, or what needs attention; an order an
+ *                      operator retried keeps it until it is confirmed; null otherwise
  */
 public record OrderResponse(
         UUID id,

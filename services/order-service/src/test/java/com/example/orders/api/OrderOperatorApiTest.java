@@ -1,0 +1,157 @@
+package com.example.orders.api;
+
+import com.example.orders.order.Order;
+import com.example.orders.order.OrderRepository;
+import com.example.orders.order.OrderStatus;
+import com.example.orders.saga.OrderSaga;
+import com.example.orders.support.Events;
+import com.example.orders.support.PostgresTestConfig;
+import com.jayway.jsonpath.JsonPath;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.client.TestRestTemplate;
+import org.springframework.context.annotation.Import;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.jdbc.core.JdbcTemplate;
+
+import java.time.OffsetDateTime;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+import static com.example.httpsecurity.test.TestTokens.as;
+import static org.assertj.core.api.Assertions.assertThat;
+
+/** What operators do over HTTP, against a real PostgreSQL: retry, resolve, read what was done, and export. */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
+        "outbox.relay.enabled=false",
+        "spring.kafka.listener.auto-startup=false",
+        "saga.timeout-scan.enabled=false",
+        "saga.max-retries=0"
+})
+@Import(PostgresTestConfig.class)
+class OrderOperatorApiTest {
+
+    @Autowired
+    private TestRestTemplate anonymous;
+
+    @Autowired
+    private OrderSaga saga;
+
+    @Autowired
+    private OrderRepository repository;
+
+    @Autowired
+    private JdbcTemplate jdbc;
+
+    private TestRestTemplate alice;
+    private TestRestTemplate olga;
+
+    @BeforeEach
+    void callers() {
+        alice = as(anonymous, "alice", "orders:write", "orders:read");
+        olga = as(anonymous, "olga", "orders:operate");
+    }
+
+    // ---- retry ---------------------------------------------------------------------------------------------------
+
+    @Test
+    void anOperatorRetriesAnOrderAndTheRecordSaysWhoAndWhy() {
+        UUID orderId = settlementUnanswered();
+
+        ResponseEntity<String> retried = post(olga, orderId, "retry", "{\"note\":\"the provider is back\"}");
+
+        assertThat(retried.getStatusCode().value()).isEqualTo(200);
+        assertThat(JsonPath.<String>read(retried.getBody(), "$.id")).isEqualTo(orderId.toString());
+        assertThat(JsonPath.<String>read(retried.getBody(), "$.status")).isEqualTo("AWAITING_SETTLEMENT");
+        List<Map<String, Object>> interventions = JsonPath.read(get(olga, orderId + "/interventions").getBody(), "$");
+        assertThat(interventions).hasSize(1);
+        assertThat(interventions.getFirst())
+                .containsEntry("action", "RETRY").containsEntry("operator", "olga").containsEntry("note", "the provider is back")
+                .containsEntry("statusBefore", "NEEDS_ATTENTION").containsEntry("statusAfter", "AWAITING_SETTLEMENT")
+                .containsEntry("createdAt", JsonPath.read(retried.getBody(), "$.updatedAt"));
+    }
+
+    @Test
+    void aRetryOfAnOrderThatDoesNotNeedOneIsRefusedAndNotRecorded() {
+        UUID orderId = placed();
+
+        ResponseEntity<String> refused = post(olga, orderId, "retry", "{\"note\":\"hurry up\"}");
+
+        assertThat(refused.getStatusCode().value()).isEqualTo(409);
+        assertThat(refused.getBody()).contains("AWAITING_PAYMENT");
+        assertThat(get(olga, orderId + "/interventions").getBody()).isEqualTo("[]");
+    }
+
+    @Test
+    void aRetryNeedsANoteThatFits() {
+        UUID orderId = settlementUnanswered();
+
+        for (String body : List.of("{}", "{\"note\":\"  \"}", "{\"note\":\"" + "n".repeat(501) + "\"}", "not json")) {
+            assertThat(post(olga, orderId, "retry", body).getStatusCode().value()).as(body).isEqualTo(400);
+        }
+        assertThat(repository.findById(orderId).orElseThrow().status()).isEqualTo(OrderStatus.NEEDS_ATTENTION);
+        assertThat(post(olga, orderId, "retry", "{\"note\":\"" + "n".repeat(500) + "\"}").getStatusCode().value()).isEqualTo(200);
+    }
+
+    @Test
+    void anUnknownOrderIsNotFound() {
+        assertThat(post(olga, UUID.randomUUID(), "retry", "{\"note\":\"n\"}").getStatusCode().value()).isEqualTo(404);
+        assertThat(get(olga, UUID.randomUUID() + "/interventions").getStatusCode().value()).isEqualTo(404);
+    }
+
+    // ---- access --------------------------------------------------------------------------------------------------
+
+    @Test
+    void onlyOperatorsMayRetryAndReadInterventions() {
+        UUID orderId = settlementUnanswered();
+
+        for (Map.Entry<TestRestTemplate, Integer> caller : Map.of(anonymous, 401, alice, 403).entrySet()) {
+            assertThat(post(caller.getKey(), orderId, "retry", "{\"note\":\"mine\"}").getStatusCode().value()).isEqualTo(caller.getValue());
+            assertThat(get(caller.getKey(), orderId + "/interventions").getStatusCode().value()).isEqualTo(caller.getValue());
+        }
+        assertThat(repository.findById(orderId).orElseThrow().status()).isEqualTo(OrderStatus.NEEDS_ATTENTION);
+    }
+
+    // ---- helpers ---------------------------------------------------------------------------------------------
+
+    private UUID placed() {
+        HttpHeaders headers = json();
+        headers.set("Idempotency-Key", "order-" + UUID.randomUUID());
+        String body = """
+                {"items":[{"sku":"WIDGET-1","quantity":2}],"amount":"125.5","currency":"USD"}""";
+        ResponseEntity<String> placed = alice.postForEntity("/api/v1/orders", new HttpEntity<>(body, headers), String.class);
+        return UUID.fromString(JsonPath.read(placed.getBody(), "$.id"));
+    }
+
+    /** An order nobody knows whether it was paid: the settlement was not answered, and there are no retries here. */
+    private UUID settlementUnanswered() {
+        UUID orderId = placed();
+        saga.on(Events.paymentAuthorized(orderId, UUID.randomUUID()));
+        saga.on(Events.stockReserved(orderId));
+        jdbc.update("UPDATE orders SET deadline_at = ? WHERE id = ?", OffsetDateTime.now().minusSeconds(5), orderId);
+        saga.expireOverdue();
+        Order stuck = repository.findById(orderId).orElseThrow();
+        assertThat(stuck.status()).isEqualTo(OrderStatus.NEEDS_ATTENTION);
+        return orderId;
+    }
+
+    private static ResponseEntity<String> post(TestRestTemplate http, UUID orderId, String action, String body) {
+        return http.postForEntity("/api/v1/orders/" + orderId + "/" + action, new HttpEntity<>(body, json()), String.class);
+    }
+
+    private static ResponseEntity<String> get(TestRestTemplate http, String path) {
+        return http.getForEntity("/api/v1/orders/" + path, String.class);
+    }
+
+    private static HttpHeaders json() {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        return headers;
+    }
+}
