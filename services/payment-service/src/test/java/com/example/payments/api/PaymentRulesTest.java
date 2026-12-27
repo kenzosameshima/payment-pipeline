@@ -20,6 +20,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import java.util.List;
 import java.util.UUID;
 
+import static com.example.httpsecurity.test.TestTokens.as;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /** The rules a payment obeys whichever way it is made, seen from the HTTP API. */
@@ -28,7 +29,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 @Import(PostgresTestConfig.class)
 class PaymentRulesTest {
 
-    @Autowired
+    /** Sends every request with a token that may do everything; who may do what is in PaymentAccessTest. */
     private TestRestTemplate http;
 
     @Autowired
@@ -41,6 +42,11 @@ class PaymentRulesTest {
     private JdbcTemplate jdbc;
 
     private PaymentApi api;
+
+    @Autowired
+    void callAsSomebodyWhoMayDoEverything(TestRestTemplate anonymous) {
+        http = as(anonymous, "olga", "payments:write", "payments:operate", "metrics:read");
+    }
 
     @BeforeEach
     void setUp() {

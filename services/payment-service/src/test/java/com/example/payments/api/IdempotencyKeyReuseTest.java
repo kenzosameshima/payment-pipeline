@@ -13,6 +13,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.util.UUID;
 
+import static com.example.httpsecurity.test.TestTokens.as;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -24,13 +25,18 @@ import static org.assertj.core.api.Assertions.assertThat;
 @Import(PostgresTestConfig.class)
 class IdempotencyKeyReuseTest {
 
-    @Autowired
+    /** Sends every request with a token that may do everything; who may do what is in PaymentAccessTest. */
     private TestRestTemplate http;
 
     @Autowired
     private JdbcTemplate jdbc;
 
     private PaymentApi api;
+
+    @Autowired
+    void callAsSomebodyWhoMayDoEverything(TestRestTemplate anonymous) {
+        http = as(anonymous, "olga", "payments:write", "payments:operate", "metrics:read");
+    }
 
     @BeforeEach
     void setUp() {
@@ -93,17 +99,19 @@ class IdempotencyKeyReuseTest {
                 .isEqualTo("AUTHORIZED");
     }
 
+    /** Nobody can say whose such a key is, so it is neither replayed nor run again: this may be a late retry. */
     @Test
-    void replaysAKeyRecordedBeforeFingerprintsExisted() {
-        // Rows written before the fingerprint column existed have none; they keep replaying as they always did.
+    void refusesAKeyRecordedBeforeKeysBelongedToACaller() {
         String key = key();
         String reference = "ORDER-" + UUID.randomUUID();
-        api.create(key, reference);
-        jdbc.update("UPDATE idempotency_records SET request_fingerprint = NULL WHERE idempotency_key = ?", key);
+        String paymentId = PaymentApi.paymentIdOf(api.create(key, reference));
+        jdbc.update("UPDATE idempotency_records SET caller = NULL, request_fingerprint = NULL WHERE idempotency_key = ?", key);
 
-        ResponseEntity<String> retry = api.create(key, "ORDER-" + UUID.randomUUID());
+        ResponseEntity<String> retry = api.create(key, reference);
 
-        assertThat(retry.getStatusCode().value()).isEqualTo(201);
+        assertThat(retry.getStatusCode().value()).isEqualTo(409);
+        assertThat(retry.getBody()).contains("IDEMPOTENCY_KEY_REUSED").doesNotContain(paymentId);
+        assertThat(count("SELECT count(*) FROM payments WHERE merchant_reference = ?", reference)).as("nothing new was created").isEqualTo(1);
     }
 
     private String authorized() {

@@ -1,5 +1,6 @@
 package com.example.orders.saga;
 
+import com.example.httpsecurity.test.TestTokens;
 import com.example.orders.order.OrderStatus;
 import com.example.orders.support.Events;
 import com.example.orders.support.KafkaTestSupport;
@@ -58,7 +59,6 @@ class OrderSagaKafkaTest {
     private static final String ORDER = """
             {"items":[{"sku":"WIDGET-1","quantity":2},{"sku":"GADGET-9","quantity":1}],"amount":"125.5","currency":"USD"}""";
 
-    @Autowired
     private TestRestTemplate http;
 
     @Autowired
@@ -74,6 +74,11 @@ class OrderSagaKafkaTest {
     private MeterRegistry meters;
 
     private ParticipantSimulator participants;
+
+    @Autowired
+    void callAsACustomer(TestRestTemplate anonymous) {
+        http = TestTokens.as(anonymous, "alice", "orders:write", "orders:read");
+    }
 
     @BeforeEach
     void startParticipants() throws Exception {

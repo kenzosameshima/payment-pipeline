@@ -1,5 +1,6 @@
 package com.example.payments.api;
 
+import com.example.httpsecurity.Caller;
 import com.example.payments.api.dto.AuthorizePaymentRequest;
 import com.example.payments.api.dto.CreatePaymentRequest;
 import com.example.payments.api.dto.PaymentResponse;
@@ -32,23 +33,26 @@ public class PaymentController {
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    public PaymentResponse createPayment(@Valid @RequestBody CreatePaymentRequest request,
+    public PaymentResponse createPayment(Caller caller,
+                                         @Valid @RequestBody CreatePaymentRequest request,
                                          @RequestHeader("Idempotency-Key") String idempotencyKey) {
-        return paymentService.createPayment(request, requireIdempotencyKey(idempotencyKey));
+        return paymentService.createPayment(caller, request, requireIdempotencyKey(idempotencyKey));
     }
 
     @PostMapping("/{paymentId}/authorize")
-    public ResponseEntity<PaymentResponse> authorizePayment(@PathVariable UUID paymentId,
+    public ResponseEntity<PaymentResponse> authorizePayment(Caller caller,
+                                                            @PathVariable UUID paymentId,
                                                             @Valid @RequestBody AuthorizePaymentRequest request,
                                                             @RequestHeader("Idempotency-Key") String idempotencyKey) {
-        return answered(paymentService.authorizePayment(paymentId, request, requireIdempotencyKey(idempotencyKey)), PaymentStatus.CREATED);
+        return answered(paymentService.authorizePayment(caller, paymentId, request, requireIdempotencyKey(idempotencyKey)), PaymentStatus.CREATED);
     }
 
     @PostMapping("/{paymentId}/settle")
-    public ResponseEntity<PaymentResponse> settlePayment(@PathVariable UUID paymentId,
+    public ResponseEntity<PaymentResponse> settlePayment(Caller caller,
+                                                         @PathVariable UUID paymentId,
                                                          @Valid @RequestBody SettlePaymentRequest request,
                                                          @RequestHeader("Idempotency-Key") String idempotencyKey) {
-        return answered(paymentService.settlePayment(paymentId, request, requireIdempotencyKey(idempotencyKey)), PaymentStatus.AUTHORIZED);
+        return answered(paymentService.settlePayment(caller, paymentId, request, requireIdempotencyKey(idempotencyKey)), PaymentStatus.AUTHORIZED);
     }
 
     /** 202 if the payment has not left the state it was in: the provider has not answered yet, and a retry will tell. */

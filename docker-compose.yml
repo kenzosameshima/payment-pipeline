@@ -1,3 +1,19 @@
+# What every service needs to verify tokens. The key pair is made by scripts/dev-token.sh on first use and is on this
+# machine only; a service sees the public half. Run "scripts/dev-token.sh --keys" before the first "docker compose up".
+x-token-settings: &token-settings
+  SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_PUBLICKEYLOCATION: file:/run/keys/public.pem
+  HTTPSECURITY_ISSUER: https://payment-pipeline.localhost/dev
+
+x-token-key: &token-key
+  type: bind
+  source: ./.dev-keys/public.pem
+  target: /run/keys/public.pem
+  read_only: true
+  bind:
+    # A missing key is an error, not a directory made in its place. Docker Desktop makes the directory all the same: the
+    # services then fail to start, and scripts/dev-token.sh clears it away.
+    create_host_path: false
+
 services:
   postgres:
     image: postgres:16-alpine
@@ -115,7 +131,10 @@ services:
       dockerfile: services/payment-service/Dockerfile
     ports:
       - "8080:8080"
+    volumes:
+      - *token-key
     environment:
+      <<: *token-settings
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/payments
       SPRING_DATASOURCE_USERNAME: payments_user
       SPRING_DATASOURCE_PASSWORD: payments_pass
@@ -140,7 +159,10 @@ services:
       dockerfile: services/ledger-service/Dockerfile
     ports:
       - "8081:8081"
+    volumes:
+      - *token-key
     environment:
+      <<: *token-settings
       SPRING_DATASOURCE_URL: jdbc:postgresql://ledger-postgres:5432/ledger
       SPRING_DATASOURCE_USERNAME: ledger_user
       SPRING_DATASOURCE_PASSWORD: ledger_pass
@@ -164,7 +186,10 @@ services:
       dockerfile: services/inventory-service/Dockerfile
     ports:
       - "8082:8082"
+    volumes:
+      - *token-key
     environment:
+      <<: *token-settings
       SPRING_DATASOURCE_URL: jdbc:postgresql://inventory-postgres:5432/inventory
       SPRING_DATASOURCE_USERNAME: inventory_user
       SPRING_DATASOURCE_PASSWORD: inventory_pass
@@ -188,7 +213,10 @@ services:
       dockerfile: services/order-service/Dockerfile
     ports:
       - "8083:8083"
+    volumes:
+      - *token-key
     environment:
+      <<: *token-settings
       SPRING_DATASOURCE_URL: jdbc:postgresql://order-postgres:5432/orders
       SPRING_DATASOURCE_USERNAME: order_user
       SPRING_DATASOURCE_PASSWORD: order_pass

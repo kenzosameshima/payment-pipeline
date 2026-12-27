@@ -15,6 +15,7 @@ import org.springframework.test.util.AopTestUtils;
 
 import java.util.UUID;
 
+import static com.example.httpsecurity.test.TestTokens.as;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
@@ -28,7 +29,7 @@ import static org.mockito.Mockito.doThrow;
 @Import(PostgresTestConfig.class)
 class PaymentEventAtomicityTest {
 
-    @Autowired
+    /** Sends every request with a token that may do everything; who may do what is in PaymentAccessTest. */
     private TestRestTemplate http;
 
     @Autowired
@@ -36,6 +37,11 @@ class PaymentEventAtomicityTest {
 
     @MockitoSpyBean
     private OutboxWriter outbox;
+
+    @Autowired
+    void callAsSomebodyWhoMayDoEverything(TestRestTemplate anonymous) {
+        http = as(anonymous, "olga", "payments:write", "payments:operate", "metrics:read");
+    }
 
     @Test
     void aPaymentIsNotCreatedWhenItsEventCannotBeWritten() {

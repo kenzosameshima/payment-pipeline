@@ -24,6 +24,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.ArrayList;
 
+import static com.example.httpsecurity.test.TestTokens.as;
 import static com.example.payments.support.PaymentApi.paymentIdOf;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -37,7 +38,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @Import(PostgresTestConfig.class)
 class PaymentEventRecordingTest {
 
-    @Autowired
+    /** Sends every request with a token that may do everything; who may do what is in PaymentAccessTest. */
     private TestRestTemplate http;
 
     @Autowired
@@ -47,6 +48,11 @@ class PaymentEventRecordingTest {
     private PaymentEvents events;
 
     private PaymentApi api;
+
+    @Autowired
+    void callAsSomebodyWhoMayDoEverything(TestRestTemplate anonymous) {
+        http = as(anonymous, "olga", "payments:write", "payments:operate", "metrics:read");
+    }
 
     @BeforeEach
     void setUp() {

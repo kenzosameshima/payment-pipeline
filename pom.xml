@@ -20,6 +20,7 @@
 
     <modules>
         <module>libs/messaging</module>
+        <module>libs/http-security</module>
         <module>services/provider-simulator</module>
         <module>services/payment-service</module>
         <module>services/ledger-service</module>

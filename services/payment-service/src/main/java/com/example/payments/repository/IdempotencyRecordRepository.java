@@ -12,10 +12,13 @@ import java.util.Optional;
 
 public interface IdempotencyRecordRepository extends JpaRepository<IdempotencyRecord, Long> {
 
-    Optional<IdempotencyRecord> findByOperationAndIdempotencyKey(IdempotencyOperation operation, String idempotencyKey);
+    Optional<IdempotencyRecord> findByCallerAndOperationAndIdempotencyKey(String caller, IdempotencyOperation operation, String idempotencyKey);
+
+    /** Whether the key was recorded before keys belonged to a caller. */
+    boolean existsByOperationAndIdempotencyKeyAndCallerIsNull(IdempotencyOperation operation, String idempotencyKey);
 
     /**
-     * Atomically claims an idempotency key for the request with this fingerprint. Returns 1 if this call
+     * Atomically claims an idempotency key of this caller's for the request with this fingerprint. Returns 1 if this call
      * inserted the PROCESSING marker, 0 if the key already exists.
      *
      * A plain INSERT that violates the unique constraint cannot be caught and recovered from inside
@@ -26,11 +29,12 @@ public interface IdempotencyRecordRepository extends JpaRepository<IdempotencyRe
      */
     @Modifying(flushAutomatically = true)
     @Query(value = """
-            INSERT INTO idempotency_records (operation, idempotency_key, request_fingerprint, status, created_at, updated_at)
-            VALUES (:#{#operation.name()}, :idempotencyKey, :fingerprint, 'PROCESSING', :now, :now)
-            ON CONFLICT (operation, idempotency_key) DO NOTHING
+            INSERT INTO idempotency_records (caller, operation, idempotency_key, request_fingerprint, status, created_at, updated_at)
+            VALUES (:caller, :#{#operation.name()}, :idempotencyKey, :fingerprint, 'PROCESSING', :now, :now)
+            ON CONFLICT (caller, operation, idempotency_key) DO NOTHING
             """, nativeQuery = true)
-    int claimKey(@Param("operation") IdempotencyOperation operation,
+    int claimKey(@Param("caller") String caller,
+                 @Param("operation") IdempotencyOperation operation,
                  @Param("idempotencyKey") String idempotencyKey,
                  @Param("fingerprint") String fingerprint,
                  @Param("now") OffsetDateTime now);

@@ -7,6 +7,7 @@ WORKDIR /build
 # Maven needs the POM of every module the parent lists, even when only one is built.
 COPY pom.xml .
 COPY libs/messaging/pom.xml libs/messaging/pom.xml
+COPY libs/http-security/pom.xml libs/http-security/pom.xml
 COPY services/provider-simulator/pom.xml services/provider-simulator/pom.xml
 COPY services/payment-service/pom.xml services/payment-service/pom.xml
 COPY services/ledger-service/pom.xml services/ledger-service/pom.xml

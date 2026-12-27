@@ -1,5 +1,6 @@
 package com.example.payments.service;
 
+import com.example.httpsecurity.Caller;
 import com.example.payments.api.dto.AuthorizePaymentRequest;
 import com.example.payments.api.dto.CreatePaymentRequest;
 import com.example.payments.api.dto.PaymentResponse;
@@ -16,6 +17,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 
 import java.math.BigDecimal;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -26,6 +28,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 @SpringBootTest(properties = {"outbox.relay.enabled=false", "spring.kafka.listener.auto-startup=false"})
 @Import(PostgresTestConfig.class)
 class PaymentServiceTest {
+
+    private static final Caller OLGA = new Caller("olga", Set.of("payments:write", "payments:operate"));
 
     @Autowired
     private PaymentRepository paymentRepository;
@@ -43,7 +47,7 @@ class PaymentServiceTest {
         request.setAmount(new BigDecimal("125.20"));
         request.setCurrency("USD");
 
-        PaymentResponse response = paymentService.createPayment(request, "idem-1");
+        PaymentResponse response = paymentService.createPayment(OLGA, request, "idem-1");
 
         assertNotNull(response.getPaymentId());
         assertEquals("ORDER-1001", response.getMerchantReference());
@@ -62,13 +66,13 @@ class PaymentServiceTest {
         createRequest.setMerchantReference("ORDER-2002");
         createRequest.setAmount(new BigDecimal("100.00"));
         createRequest.setCurrency("USD");
-        PaymentResponse createResponse = paymentService.createPayment(createRequest, "idem-create");
+        PaymentResponse createResponse = paymentService.createPayment(OLGA, createRequest, "idem-create");
         UUID paymentId = createResponse.getPaymentId();
 
         // Act: Authorize the payment
         AuthorizePaymentRequest authRequest = new AuthorizePaymentRequest();
         authRequest.setAuthorizationCode("AUTH-001");
-        PaymentResponse authResponse = paymentService.authorizePayment(paymentId, authRequest, "idem-auth");
+        PaymentResponse authResponse = paymentService.authorizePayment(OLGA, paymentId, authRequest, "idem-auth");
 
         // Assert: Status should be AUTHORIZED
         assertEquals(PaymentStatus.AUTHORIZED, authResponse.getStatus());
@@ -83,16 +87,16 @@ class PaymentServiceTest {
         createRequest.setMerchantReference("ORDER-3003");
         createRequest.setAmount(new BigDecimal("50.00"));
         createRequest.setCurrency("GBP");
-        PaymentResponse createResponse = paymentService.createPayment(createRequest, "idem-create-3");
+        PaymentResponse createResponse = paymentService.createPayment(OLGA, createRequest, "idem-create-3");
         UUID paymentId = createResponse.getPaymentId();
 
         AuthorizePaymentRequest authRequest = new AuthorizePaymentRequest();
         authRequest.setAuthorizationCode("AUTH-002");
-        paymentService.authorizePayment(paymentId, authRequest, "idem-auth-3");
+        paymentService.authorizePayment(OLGA, paymentId, authRequest, "idem-auth-3");
 
         // Act & Assert: Try to authorize again, should fail
         assertThrows(InvalidPaymentStateException.class,
-                () -> paymentService.authorizePayment(paymentId, authRequest, "idem-auth-3-again"));
+                () -> paymentService.authorizePayment(OLGA, paymentId, authRequest, "idem-auth-3-again"));
     }
 
     @Test
@@ -102,17 +106,17 @@ class PaymentServiceTest {
         createRequest.setMerchantReference("ORDER-4004");
         createRequest.setAmount(new BigDecimal("75.50"));
         createRequest.setCurrency("EUR");
-        PaymentResponse createResponse = paymentService.createPayment(createRequest, "idem-create-4");
+        PaymentResponse createResponse = paymentService.createPayment(OLGA, createRequest, "idem-create-4");
         UUID paymentId = createResponse.getPaymentId();
 
         AuthorizePaymentRequest authRequest = new AuthorizePaymentRequest();
         authRequest.setAuthorizationCode("AUTH-003");
-        paymentService.authorizePayment(paymentId, authRequest, "idem-auth-4");
+        paymentService.authorizePayment(OLGA, paymentId, authRequest, "idem-auth-4");
 
         // Act: Settle the payment
         SettlePaymentRequest settleRequest = new SettlePaymentRequest();
         settleRequest.setSettlementReference("SET-001");
-        PaymentResponse settleResponse = paymentService.settlePayment(paymentId, settleRequest, "idem-settle-4");
+        PaymentResponse settleResponse = paymentService.settlePayment(OLGA, paymentId, settleRequest, "idem-settle-4");
 
         // Assert: Status should be SETTLED
         assertEquals(PaymentStatus.SETTLED, settleResponse.getStatus());
@@ -128,6 +132,6 @@ class PaymentServiceTest {
         request.setSettlementReference("SET-002");
 
         assertThrows(PaymentNotFoundException.class,
-                () -> paymentService.settlePayment(nonExistentPaymentId, request, "idem-settle-missing"));
+                () -> paymentService.settlePayment(OLGA, nonExistentPaymentId, request, "idem-settle-missing"));
     }
 }

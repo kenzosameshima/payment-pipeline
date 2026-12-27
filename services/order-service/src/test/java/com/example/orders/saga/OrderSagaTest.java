@@ -1,5 +1,6 @@
 package com.example.orders.saga;
 
+import com.example.httpsecurity.Caller;
 import com.example.messaging.outbox.OutboxWriter;
 import com.example.orders.api.CreateOrderRequest;
 import com.example.orders.api.CreateOrderRequest.ItemRequest;
@@ -22,6 +23,7 @@ import org.springframework.test.util.AopTestUtils;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
@@ -336,7 +338,7 @@ class OrderSagaTest {
     private UUID placed() {
         CreateOrderRequest request = new CreateOrderRequest(
                 List.of(new ItemRequest("WIDGET-1", 2), new ItemRequest("GADGET-9", 1)), new BigDecimal("125.50"), "USD");
-        return orders.place(request, "key-" + UUID.randomUUID()).id();
+        return orders.place(new Caller("alice", Set.of()), request, "key-" + UUID.randomUUID()).id();
     }
 
     private Order order(UUID id) {

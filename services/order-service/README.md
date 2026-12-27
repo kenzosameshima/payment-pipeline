@@ -4,20 +4,25 @@ Takes orders and drives each one through payment and stock as a **saga**: author
 stock, settle the payment. When a step fails or never answers, the steps already taken are undone. It owns its
 database (`orders`, port 5435 locally). The saga's design and trade-offs are in
 [ADR 0003](../../docs/adr/0003-order-saga.md); the outbox, the dedup record, retries and dead letters come from the
-shared [messaging library](../../libs/messaging/README.md).
+shared [messaging library](../../libs/messaging/README.md), and the verification of tokens from the shared
+[http-security library](../../libs/http-security/README.md).
 
 ## Placing an order
 
 ```bash
-curl -i -X POST localhost:8083/api/v1/orders \
+TOKEN=$(scripts/dev-token.sh alice orders:write orders:read)      # from the repository root, for the local stack only
+
+curl -i -X POST localhost:8083/api/v1/orders -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' -H 'Idempotency-Key: order-2026-10-04-001' \
   -d '{"items":[{"sku":"WIDGET-1","quantity":2},{"sku":"GADGET-9","quantity":1}],"amount":"125.50","currency":"USD"}'
 # HTTP/1.1 202   Location: /api/v1/orders/7b1c6e2a-...
 # {"id":"7b1c6e2a-...","status":"AWAITING_PAYMENT","amount":125.5000,"currency":"USD",
 #  "items":[{"sku":"GADGET-9","quantity":1},{"sku":"WIDGET-1","quantity":2}],"paymentId":null,"failureReason":null,...}
 
-curl localhost:8083/api/v1/orders/7b1c6e2a-...       # poll until it is no longer AWAITING_* or CANCELLING
-curl 'localhost:8083/api/v1/orders?status=NEEDS_ATTENTION'   # what needs a person
+# poll until it is no longer AWAITING_* or CANCELLING
+curl -H "Authorization: Bearer $TOKEN" localhost:8083/api/v1/orders/7b1c6e2a-...
+# what needs a person, whoever placed it
+curl -H "Authorization: Bearer $(scripts/dev-token.sh olga orders:operate)" 'localhost:8083/api/v1/orders?status=NEEDS_ATTENTION'
 ```
 
 - **`202 Accepted`.** The order and its first command are committed together, so an order is never half created, but
@@ -25,9 +30,28 @@ curl 'localhost:8083/api/v1/orders?status=NEEDS_ATTENTION'   # what needs a pers
 - **Idempotent.** The same `Idempotency-Key` with the same request returns the same order and starts one saga,
   even when 30 requests race. The answer is the order as it is now, so a client that lost a response and retries
   sees the latest status, not the one the first response had. The same key with a different request is refused
-  (`409`). Lines of a repeated SKU are added up, so the order of lines does not matter.
+  (`409`). Lines of a repeated SKU are added up, so the order of lines does not matter. **Keys belong to the caller**:
+  two callers can use the same key, and each gets its own order.
 - **Validated.** The amount takes at most 15 integer digits and the decimals its currency has (2 for USD, none for
   JPY), the currency is a known ISO code, an order has 1 to 100 lines with quantities 1 to 1,000,000.
+
+## Who may do what
+
+| Request | Scope | Whose orders |
+|---------|-------|--------------|
+| `POST /api/v1/orders` | `orders:write` | The order belongs to the token's subject (`sub`) |
+| `GET /api/v1/orders/{id}` | `orders:read` | The caller's own |
+| `GET /api/v1/orders/{id}` | `orders:operate` | Anybody's |
+| `GET /api/v1/orders?status=` | `orders:operate` | Everybody's |
+
+- Without a valid token the answer is `401`; without the scope, or for a route that has no rule, `403`. Both are problem
+  details, like the service's other errors, and neither says why.
+- **Somebody else's order answers `404`**, exactly like an id that does not exist, so ids cannot be tried out.
+- **Orders placed before orders had an owner** belong to nobody: only `orders:operate` reads them. An idempotency key that one
+  of them used is refused with `409` for everybody. It might be a late retry, so it is not placed a second time, and it
+  might be somebody else, so the order is not shown.
+
+The reasons are in [ADR 0004](../../docs/adr/0004-http-authentication.md).
 
 ## What an order goes through
 
@@ -112,11 +136,14 @@ From the library: `outbox_oldest_pending_age_seconds` (alert on this one) and `m
 
 | Setting | Default | Meaning |
 |---------|---------|---------|
+| `spring.security.oauth2.resourceserver.jwt.jwk-set-uri` or `public-key-location` | none, required | The key tokens are verified with; the service does not start without one |
+| `http-security.issuer` | none, required | The only token issuer accepted |
 | `saga.timeouts.payment` / `stock` / `settlement` / `compensation` | `30s` each | How long each wait lasts before the saga acts |
 | `saga.max-retries` | `3` | Re-sends of a settlement or of the undoing steps before `NEEDS_ATTENTION` |
 | `saga.timeout-scan.interval` | `2s` | How often overdue orders are looked for |
 
-Endpoints: `/actuator/health/liveness`, `/actuator/health/readiness`, `/actuator/prometheus`.
+Endpoints: `/actuator/health/liveness` and `/actuator/health/readiness` (public), `/actuator/prometheus` (needs a token with
+the scope `metrics:read`).
 
 ## Running and testing
 
@@ -131,4 +158,6 @@ docker compose up --build        # the whole stack; the order service is on :808
 | `OrderSagaTest` | Real PostgreSQL: the happy path and every failure path, redelivery, stale and unknown-order events, 20 concurrent deliveries, **two contradictory answers racing (exactly one wins)**, and a failure while sending a command leaving the order where it was |
 | `OrderSagaTimeoutTest` | Every wait running out: cancel or retry, only unconfirmed steps resent, the settlement retried and never undone, `NEEDS_ATTENTION`, late confirmations healing the order, finished orders never timed out, **4 simultaneous scans handle 30 overdue orders once each** |
 | `OrderApiTest` | Real PostgreSQL over HTTP: 202 and the saga's first command, a replay identical to the original while the order has not moved (the saga is off in this suite), 30 concurrent requests with one key, reuse of a key, validation, reading and listing, metrics |
+| `OrderAccessTest` | Real PostgreSQL over HTTP: tokens that are missing or cannot be trusted, each operation's scope, a route without a rule, **somebody else's order answering exactly like an unknown one**, one key used by two callers, orders without an owner, no start without a key |
+| `OrderOwnerMigrationTest` | Real PostgreSQL: the migration keeps older orders and gives them to nobody, and makes keys unique per owner |
 | `OrderSagaKafkaTest` | Real PostgreSQL and Redpanda, with the payment and inventory services played by a scripted simulator: confirmed, declined, short stock, rejected settlement, participants that never answer, a cancellation retried until confirmed, an unconfirmed settlement healed by a late answer, every event delivered twice, non-order and malformed events |

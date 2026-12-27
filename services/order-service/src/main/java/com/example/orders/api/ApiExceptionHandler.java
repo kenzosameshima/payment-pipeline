@@ -7,6 +7,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.server.ResponseStatusException;
 
 /**
  * Turns the service's own exceptions into problem details that say what is wrong. Only these exceptions' messages
@@ -29,5 +30,11 @@ class ApiExceptionHandler {
     @ExceptionHandler(OrderNotFoundException.class)
     ProblemDetail notFound(OrderNotFoundException ex) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, ex.getMessage());
+    }
+
+    /** A request refused before it reached a controller: 401 and 403, which the http-security library reports this way. */
+    @ExceptionHandler(ResponseStatusException.class)
+    ProblemDetail refused(ResponseStatusException ex) {
+        return ex.getBody();
     }
 }

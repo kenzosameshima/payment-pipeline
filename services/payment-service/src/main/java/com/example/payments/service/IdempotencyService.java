@@ -37,26 +37,32 @@ public class IdempotencyService {
     }
 
     /**
-     * Runs the operation once per (operation, key) and replays its result for a retry.
+     * Runs the operation once per (caller, operation, key) and replays its result for a retry.
      *
+     * @param caller  the subject whose key it is: the same key from another caller is another key
      * @param request what the operation is asked to do, in a canonical form (see {@link PaymentService}): a
      *                retry has the same one, so a key that comes back with a different one is a client mistake
      *                and is refused rather than answered with the result of the first request
      */
     @Transactional
-    public Payment execute(IdempotencyOperation operation,
+    public Payment execute(String caller,
+                           IdempotencyOperation operation,
                            String idempotencyKey,
                            String request,
                            Supplier<Payment> operationHandler) {
+        if (idempotencyRecordRepository.existsByOperationAndIdempotencyKeyAndCallerIsNull(operation, idempotencyKey)) {
+            // Used before keys belonged to a caller. This may be a late retry or somebody else, and nothing can tell which.
+            throw new IdempotencyKeyReusedException(operation.name(), idempotencyKey);
+        }
+
         String fingerprint = fingerprint(request);
-        boolean claimed = idempotencyRecordRepository.claimKey(operation, idempotencyKey, fingerprint, MessagingTime.now()) == 1;
+        boolean claimed = idempotencyRecordRepository.claimKey(caller, operation, idempotencyKey, fingerprint, MessagingTime.now()) == 1;
         IdempotencyRecord record = idempotencyRecordRepository
-                .findByOperationAndIdempotencyKey(operation, idempotencyKey)
+                .findByCallerAndOperationAndIdempotencyKey(caller, operation, idempotencyKey)
                 .orElseThrow(() -> new IdempotencyConflictException(operation.name(), idempotencyKey));
 
         if (!claimed) {
-            // Keys recorded before fingerprints were kept have none, and are replayed as they always were.
-            if (record.getRequestFingerprint() != null && !record.getRequestFingerprint().equals(fingerprint)) {
+            if (!fingerprint.equals(record.getRequestFingerprint())) {
                 throw new IdempotencyKeyReusedException(operation.name(), idempotencyKey);
             }
             return replayExisting(record, operation, idempotencyKey);

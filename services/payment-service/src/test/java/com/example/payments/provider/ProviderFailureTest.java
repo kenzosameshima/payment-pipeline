@@ -28,6 +28,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static com.example.httpsecurity.test.TestTokens.as;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
@@ -63,7 +64,7 @@ class ProviderFailureTest {
 
     @BeforeEach
     void setUp() {
-        api = new PaymentApi(http);
+        api = new PaymentApi(as(http, "olga", "payments:write", "payments:operate"));
     }
 
     // ---- the answer is lost ------------------------------------------------------------------------------------

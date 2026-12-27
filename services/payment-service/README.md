@@ -28,8 +28,11 @@ The API starts on `http://localhost:8080` and PostgreSQL is configured automatic
    docker compose up -d postgres
    ```
 
-2. **Run the application** (from the repository root):
+2. **Run the application** (from the repository root). It does not start without a key and an issuer to verify tokens with:
    ```bash
+   scripts/dev-token.sh --keys      # makes the local key pair on first use
+   export SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_PUBLICKEYLOCATION=file:../../.dev-keys/public.pem   # the service runs in its module directory
+   export HTTPSECURITY_ISSUER=https://payment-pipeline.localhost/dev
    ./mvnw -pl services/payment-service spring-boot:run
    ```
 
@@ -42,8 +45,8 @@ The API starts on `http://localhost:8080` and PostgreSQL is configured automatic
 
 | Endpoint | Purpose |
 |----------|---------|
-| `/actuator/health/liveness`, `/actuator/health/readiness` | Kubernetes-style probes |
-| `/actuator/prometheus` | Prometheus scrape endpoint |
+| `/actuator/health/liveness`, `/actuator/health/readiness` | Kubernetes-style probes, public |
+| `/actuator/prometheus` | Prometheus scrape endpoint; needs a token with the scope `metrics:read` |
 
 Business metrics: `payments_idempotency_total{operation,outcome}` (`executed`, `replayed`,
 `in_progress`) and `payments_transitions_total{status}`. Both count only after the transaction
@@ -51,12 +54,33 @@ commits, so a failed commit is never reported as success.
 
 ## API Usage
 
-All endpoints require the `Idempotency-Key` header to ensure idempotent processing.
+All endpoints require the `Idempotency-Key` header to ensure idempotent processing, and a token:
+
+| Request | Scope | Whose payments |
+|---------|-------|----------------|
+| `POST /api/v1/payments` | `payments:write` | The payment belongs to the token's subject (`sub`) |
+| `POST /api/v1/payments/{id}/authorize` | `payments:write` | The caller's own |
+| `POST /api/v1/payments/{id}/authorize` | `payments:operate` | Anybody's |
+| `POST /api/v1/payments/{id}/settle` | `payments:operate` | Anybody's |
+
+Without a valid token the answer is `401`; without the scope, or for a route that has no rule, `403`. **Somebody else's
+payment answers `404`**, exactly like an id that does not exist, and so does a payment made for an order unless the caller is
+an operator. Payments made before payments had an owner are left to operators. Tokens and their configuration are described
+in the [http-security library](../../libs/http-security/README.md); the reasons are in
+[ADR 0004](../../docs/adr/0004-http-authentication.md).
+
+For the local stack, mint tokens with the script in the repository root:
+
+```bash
+TOKEN=$(scripts/dev-token.sh alice payments:write)
+OPERATOR=$(scripts/dev-token.sh olga payments:operate)
+```
 
 ### Create Payment
 
 ```bash
 curl -X POST http://localhost:8080/api/v1/payments \
+  -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -H "Idempotency-Key: unique-key-001" \
   -d '{
@@ -91,6 +115,7 @@ microsecond precision, so a replayed response is identical to the original, byte
 
 ```bash
 curl -X POST http://localhost:8080/api/v1/payments/550e8400-e29b-41d4-a716-446655440000/authorize \
+  -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -H "Idempotency-Key: unique-key-002" \
   -d '{
@@ -111,6 +136,7 @@ settlement, `AUTHORIZED`). The service keeps asking; repeat the request with the
 
 ```bash
 curl -X POST http://localhost:8080/api/v1/payments/550e8400-e29b-41d4-a716-446655440000/settle \
+  -H "Authorization: Bearer $OPERATOR" \
   -H "Content-Type: application/json" \
   -H "Idempotency-Key: unique-key-003" \
   -d '{
@@ -179,7 +205,7 @@ answered only shows up as age.
 
 ## Idempotency Guarantees
 
-Each operation uses operation-scoped idempotency keys and an atomic database flow:
+Each operation uses idempotency keys scoped to the caller and the operation, and an atomic database flow:
 
 1. **The key is claimed with `INSERT ... ON CONFLICT DO NOTHING`**, which inserts a `PROCESSING` marker row. A duplicate is an ordinary result, not an exception.
 2. **Only the request that inserted the marker executes business logic.**
@@ -190,10 +216,12 @@ Each operation uses operation-scoped idempotency keys and an atomic database flo
 7. **A key names one request.** The marker stores a SHA-256 fingerprint of what the key was first used for (merchant
    reference, amount and currency for a create; the payment id for authorize and settle). The same key with a different
    request is refused with HTTP 409 `IDEMPOTENCY_KEY_REUSED` and nothing is executed, instead of being answered with the
-   first request's result as if the new one had run. Keys recorded before fingerprints existed (null fingerprint) are
-   replayed without the check.
+   first request's result as if the new one had run.
+8. **A key belongs to its caller**, the token's `sub`. Two callers can use the same key; neither sees the other's result.
+   Keys recorded before they belonged to a caller are refused for everybody, also with `IDEMPOTENCY_KEY_REUSED`: such a
+   request might be a late retry, so it is not run again, and might be somebody else's, so it is not answered.
 
-This guarantees no duplicate business execution for the same `(operation, idempotency_key)` pair under concurrency. `PaymentConcurrencyTest` verifies it by sending 50 simultaneous requests with one key against a real PostgreSQL and asserting a single execution, identical responses and no server errors.
+This guarantees no duplicate business execution for the same `(caller, operation, idempotency_key)` under concurrency. `PaymentConcurrencyTest` verifies it by sending 50 simultaneous requests with one key against a real PostgreSQL and asserting a single execution, identical responses and no server errors.
 
 `IDEMPOTENCY_REQUEST_IN_PROGRESS` (HTTP 409) is retained as a defensive response for a visible `PROCESSING` marker, which the blocking behavior above makes unlikely in practice.
 
@@ -313,10 +341,10 @@ All API responses include standardized error envelopes with:
 | `MALFORMED_REQUEST` | 400 | Body missing or not valid JSON |
 | `INVALID_PARAMETER` | 400 | A path or query parameter has the wrong format (for example a payment id that is not a UUID) |
 | `MISSING_IDEMPOTENCY_KEY` | 400 | Missing header |
-| `PAYMENT_NOT_FOUND` | 404 | Payment not found |
-| `REQUEST_REJECTED` | 404, 405, 415 | The framework refused the request: unknown path, HTTP method not supported, media type not supported |
+| `PAYMENT_NOT_FOUND` | 404 | Payment not found, or not the caller's |
+| `REQUEST_REJECTED` | 401, 403, 415 | Refused before it reached the API: no valid token; no scope for it, or no such route or method; media type not supported |
 | `IDEMPOTENCY_REQUEST_IN_PROGRESS` | 409 | Same key currently processing |
-| `IDEMPOTENCY_KEY_REUSED` | 409 | The key was already used for a different request |
+| `IDEMPOTENCY_KEY_REUSED` | 409 | The key was already used for a different request, or before keys belonged to a caller |
 | `IDEMPOTENCY_KEY_CONFLICT` | 409 | Corrupted or inconsistent idempotency record |
 | `PAYMENT_REFUSED` | 422 | The payment provider refused the settlement; the payment is unchanged |
 | `PAYMENT_BELONGS_TO_ORDER` | 409 | The payment was made for an order, which authorizes and settles it |
@@ -332,6 +360,7 @@ Migrations apply automatically via Flyway on startup.
 - `id` (UUID) — Primary key
 - `merchant_reference` (VARCHAR 128) — Merchant's order ID
 - `order_id` (UUID, unique, nullable) — The order the payment was made for; null for payments made over HTTP
+- `owner` (VARCHAR 255, nullable) — The subject the payment belongs to; null for an order's payment and for payments older than this column
 - `amount` (NUMERIC 19,4) — Payment amount
 - `currency` (VARCHAR 3) — ISO 4217 currency code
 - `status` (VARCHAR 32) — CREATED | AUTHORIZED | SETTLED | DECLINED | VOIDED
@@ -340,13 +369,14 @@ Migrations apply automatically via Flyway on startup.
 
 **Idempotency Records Table:**
 - `id` (BIGSERIAL) — Primary key
+- `caller` (VARCHAR 255, nullable) — The subject whose key it is; null for keys older than this column
 - `operation` (VARCHAR 32) — Operation type
 - `idempotency_key` (VARCHAR 128) — Client key
 - `request_fingerprint` (VARCHAR 64, nullable) — SHA-256 of the request the key was first used for
 - `status` (VARCHAR 16) — PROCESSING | COMPLETED
 - `payment_id` (UUID FK, nullable while PROCESSING) — Associated payment
 - `updated_at` (TIMESTAMPTZ) — Last status update timestamp
-- **Unique constraint:** `(operation, idempotency_key)`
+- **Unique constraint:** `(caller, operation, idempotency_key)`
 
 **Provider Operations Table:** what was asked of the payment provider: `payment_id` and `kind` (AUTHORIZE, CAPTURE, VOID;
 unique together), `status` (PENDING, APPROVED, REFUSED, CANCELLED), `attempts`, `next_attempt_at`, the provider's
@@ -378,11 +408,13 @@ Docker must be running: integration tests start a PostgreSQL 16 container with T
 | `PaymentEventAtomicityTest` | Full HTTP, real PostgreSQL | When the event cannot be written, neither the payment nor its idempotency key is persisted |
 | `PaymentEventDeliveryTest` | Real PostgreSQL and a real Redpanda broker | Events reach Kafka keyed by payment id, in order, with headers, and are never re-sent once acknowledged |
 | `IdempotencyServiceTest` | Unit (Mockito) | Claim, replay, in-progress and failure paths, a key reused for a different request, metric outcomes |
-| `IdempotencyKeyReuseTest` | Full HTTP, real PostgreSQL | A retry replays; the same key with a different create, authorize or settle is refused with 409 and runs nothing; keys recorded without a fingerprint still replay |
-| `ApiErrorHandlingTest` | Full HTTP, real PostgreSQL | Malformed JSON, a bad payment id, a wrong verb or media type answer 4xx, not 500; 500s and lock conflicts reveal nothing of the cause |
+| `IdempotencyKeyReuseTest` | Full HTTP, real PostgreSQL | A retry replays; the same key with a different create, authorize or settle is refused with 409 and runs nothing, and so is a key recorded before keys belonged to a caller |
+| `ApiErrorHandlingTest` | Full HTTP, real PostgreSQL | Malformed JSON, a bad payment id, a verb without a rule or a wrong media type answer 4xx, not 500; 500s and lock conflicts reveal nothing of the cause |
 | `PaymentRulesTest` | Full HTTP, real PostgreSQL | The authorization limit, decimals per currency, a payment made over HTTP never standing in for an order's, and an order's payment refused over HTTP |
+| `PaymentAccessTest` | Full HTTP, real PostgreSQL | Tokens that are missing or cannot be trusted, each operation's scope, a route without a rule, somebody else's payment answering like an unknown one, one key used by two callers, no start without a key |
+| `CallerMigrationTest` | Real PostgreSQL | The migration keeps older payments and keys and gives them to nobody, and makes keys unique per caller |
 | `OrderIdMigrationTest` | Real PostgreSQL | The migration links existing payments to orders only if they were made by command |
-| `*RepositoryTest` | Persistence slice, real PostgreSQL | Mapping and the unique `(operation, key)` constraint |
+| `*RepositoryTest` | Persistence slice, real PostgreSQL | Mapping and the unique `(caller, operation, key)` constraint |
 
 The relay, the repository and the outbox writer have their own tests in the [messaging library](../../libs/messaging/README.md).
 
@@ -403,7 +435,7 @@ GitHub Actions workflows (repository root):
 
 ## Future Enhancements
 
-- [ ] Authentication & authorization (Spring Security + OAuth 2.0)
+- [x] Authentication & authorization (Spring Security + OAuth 2.0)
 - [ ] API rate limiting & throttling
 - [ ] Structured logging (SLF4J + ELK)
 - [x] Metrics collection (Micrometer + Prometheus)

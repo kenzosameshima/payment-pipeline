@@ -13,9 +13,17 @@ in [ADR 0002](../../docs/adr/0002-idempotent-consumers-retries-and-dead-letters.
 | `PaymentCreated`, `PaymentAuthorized`, anything else | Ignored (no trace, no failure) |
 
 ```bash
-curl http://localhost:8081/api/v1/ledger/balances
+TOKEN=$(scripts/dev-token.sh auditor ledger:read)      # from the repository root, for the local stack only
+curl -H "Authorization: Bearer $TOKEN" localhost:8081/api/v1/ledger/balances
 # [{"currency":"USD","total":120.7500,"entries":2},{"currency":"EUR","total":9.0000,"entries":1}]
 ```
+
+## Access
+
+Reading the balances needs a token with the scope `ledger:read`. Without a token the answer is `401`, without the scope
+`403`, and the same goes for any route that has no rule. Tokens, their configuration and the rules for health and metrics
+are described in the [http-security library](../../libs/http-security/README.md); the reasons are in
+[ADR 0004](../../docs/adr/0004-http-authentication.md).
 
 ## Guarantees
 
@@ -43,12 +51,15 @@ curl http://localhost:8081/api/v1/ledger/balances
 Alert on `messaging_consumer_dead_lettered_total`: a dead letter needs a person. `duplicate` is normal and harmless.
 To reprocess a dead letter after fixing the cause, republish its body to `payment.events` with its original key.
 
-Endpoints: `/actuator/health/liveness`, `/actuator/health/readiness`, `/actuator/prometheus`.
+Endpoints: `/actuator/health/liveness` and `/actuator/health/readiness` (public), `/actuator/prometheus` (needs a token with
+the scope `metrics:read`).
 
 ## Configuration
 
 | Property | Default | Meaning |
 |----------|---------|---------|
+| `spring.security.oauth2.resourceserver.jwt.jwk-set-uri` or `public-key-location` | none, required | The key tokens are verified with; the service does not start without one |
+| `http-security.issuer` | none, required | The only token issuer accepted |
 | `ledger.topic` | `payment.events` | Topic to consume; failures go to `<topic>.DLT` |
 | `messaging.consumer.retry.max-retries` | `5` | Retries after the first failed attempt |
 | `messaging.consumer.retry.initial-interval` / `multiplier` / `max-interval` | `500ms` / `2.0` / `10s` | Backoff schedule |
@@ -71,4 +82,5 @@ docker compose up --build ledger-service     # also starts its database and Redp
 | `PaymentEventParserTest` | What is accepted and rejected, including producer fields it does not know yet |
 | `LedgerServiceTest` | Real PostgreSQL: duplicate counted once, 20 concurrent deliveries apply once, 30 concurrent settlements lose no update, a failure after the claim releases it, purge |
 | `LedgerConsumerKafkaTest` | Real PostgreSQL and Redpanda: applied, duplicate once, retried then applied once, dead-lettered after the retries while later events flow and the offset is committed, malformed dead-lettered without a retry |
+| `LedgerAccessTest` | Real PostgreSQL over HTTP: who may read the balances and the metrics, a route without a rule, no start without a key |
 | `LedgerReplayTest` | Rewinds the consumer group to offset 0 so every event is redelivered, and shows nothing changes |
