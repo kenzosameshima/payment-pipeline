@@ -44,7 +44,7 @@ import java.util.UUID;
  * A late PaymentSettled still resolves such an order to CONFIRMED.
  *
  * <b>Operators.</b> An order in NEEDS_ATTENTION can be retried (back to CANCELLING if a compensation is pending, else to
- * AWAITING_SETTLEMENT) or closed by hand (CONFIRMED or CANCELLED). Each intervention is recorded.
+ * AWAITING_SETTLEMENT), confirmed by hand, or cancelled, which undoes it first unless that was tried already. Each intervention is recorded.
  *
  * <b>The right payment.</b> An authorization for another amount or currency than the order's is voided, and a
  * settlement of another payment or amount goes to NEEDS_ATTENTION: neither ever confirms the order.
@@ -301,14 +301,18 @@ public class OrderSaga {
     }
 
     /**
-     * Closes the order as CONFIRMED or CANCELLED because a person has checked what happened. It moves no money: whatever
-     * was wrong with the payment has to be put right first. A closed order ignores every later answer.
+     * Ends the order as CONFIRMED or CANCELLED because a person has decided so. A closed order ignores every later answer.
      *
      * CONFIRMED is refused while a compensation is pending. An order needs attention with none pending only if its undoing
      * never began (once all are confirmed it is CANCELLED), so its stock is still held and its payment was not voided.
      *
-     * CANCELLED releases the stock, held or not. Nobody waits for the answer, because a
-     * release cannot be refused.
+     * CANCELLED with nothing pending undoes the order first, like any other cancellation: the settlement may have happened
+     * or still happen, and only the answer to the void tells. If the money was taken the void is refused, and the order
+     * needs attention again, for a refund.
+     *
+     * CANCELLED with a compensation pending closes the order at once: undoing it was tried, and the person says the payment
+     * has been put right, for example refunded. The stock is released once more, held or not. Nobody waits for that
+     * answer, because a release cannot be refused.
      *
      * @throws InterventionRefusedException if the order does not need attention, or cannot be confirmed
      */
@@ -323,11 +327,18 @@ public class OrderSaga {
                             + pending(order));
                 }
                 order.setFailureReason(null);
+                finish(order, OrderStatus.CONFIRMED);
             }
-            case CANCELLED -> commands.releaseStock(order);
+            case CANCELLED -> {
+                if (compensationPending(order)) {
+                    commands.releaseStock(order);
+                    finish(order, OrderStatus.CANCELLED);
+                } else {
+                    startCancelling(order, order.failureReason() + "; Cancelled by an operator", true, true, now);
+                }
+            }
             default -> throw new IllegalArgumentException("An order cannot be resolved as " + status);
         }
-        finish(order, status);
         saveIntervention(order, Intervention.Action.RESOLVE, operator, note, now);
     }
 

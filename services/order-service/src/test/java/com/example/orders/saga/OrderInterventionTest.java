@@ -153,18 +153,64 @@ class OrderInterventionTest {
         });
     }
 
+    /** The settlement may still happen, so the order is undone like any other instead of being closed at once. */
     @Test
-    void anOrderCancelledByHandGivesItsStockBackAndKeepsTheReason() {
-        for (UUID orderId : List.of(settlementUnanswered(), cancellationUnanswered())) {
-            String reason = order(orderId).failureReason();
-            int sent = commands(orderId).size();
+    void cancellingAnOrderWhoseSettlementIsUnknownUndoesItAndWaitsForTheAnswers() {
+        UUID orderId = settlementUnanswered();
+        String reason = order(orderId).failureReason();
+        int sent = commands(orderId).size();
 
-            saga.resolve(orderId, OrderStatus.CANCELLED, "olga", "the payment was voided at the provider");
+        saga.resolve(orderId, OrderStatus.CANCELLED, "olga", "the customer gave up");
 
-            assertThat(order(orderId).status()).isEqualTo(OrderStatus.CANCELLED);
-            assertThat(order(orderId).failureReason()).isEqualTo(reason);
-            assertThat(commandsAfter(orderId, sent)).containsExactly("ReleaseStock");
-        }
+        Order cancelling = order(orderId);
+        assertThat(cancelling.status()).isEqualTo(OrderStatus.CANCELLING);
+        assertThat(cancelling.attempts()).isZero();
+        assertThat(cancelling.deadlineAt()).isAfter(OffsetDateTime.now());
+        assertThat(cancelling.failureReason()).as("what went wrong before is not lost").startsWith(reason).contains("Cancelled by an operator");
+        assertThat(commandsAfter(orderId, sent)).containsExactly("VoidPayment", "ReleaseStock");
+        assertThat(interventions.findByOrder(orderId)).singleElement().satisfies(intervention -> {
+            assertThat(intervention.action()).isEqualTo(Intervention.Action.RESOLVE);
+            assertThat(intervention.statusAfter()).isEqualTo(OrderStatus.CANCELLING);
+        });
+
+        saga.on(Events.stockReleased(orderId));
+        assertThat(order(orderId).status()).as("the payment is not voided yet").isEqualTo(OrderStatus.CANCELLING);
+        saga.on(Events.paymentVoided(orderId));
+        assertThat(order(orderId).status()).isEqualTo(OrderStatus.CANCELLED);
+    }
+
+    @Test
+    void cancellingAnOrderThatTurnsOutToBePaidNeedsAPersonAgainAndIsClosedAfterTheRefund() {
+        UUID orderId = settlementUnanswered();
+        String reason = order(orderId).failureReason();
+        saga.resolve(orderId, OrderStatus.CANCELLED, "olga", "the customer gave up");
+
+        assertThat(saga.on(Events.paymentSettled(orderId, order(orderId).paymentId()))).as("it is being cancelled").isEqualTo(OrderSaga.Outcome.IGNORED_STALE);
+        assertThat(order(orderId).status()).isEqualTo(OrderStatus.CANCELLING);
+        saga.on(Events.paymentVoidRejected(orderId, "The payment is already SETTLED and cannot be voided"));
+        saga.on(Events.stockReleased(orderId));
+
+        assertThat(order(orderId).status()).isEqualTo(OrderStatus.NEEDS_ATTENTION);
+        assertThat(order(orderId).voidPaymentPending()).isTrue();
+        assertThat(order(orderId).failureReason()).startsWith(reason).contains("must be refunded");
+
+        saga.resolve(orderId, OrderStatus.CANCELLED, "olga", "refunded");
+        assertThat(order(orderId).status()).isEqualTo(OrderStatus.CANCELLED);
+        assertThat(interventions.findByOrder(orderId)).extracting(Intervention::statusAfter)
+                .containsExactly(OrderStatus.CANCELLING, OrderStatus.CANCELLED);
+    }
+
+    @Test
+    void cancellingAnOrderThatIsBeingUndoneClosesItAtOnceAndGivesItsStockBack() {
+        UUID orderId = cancellationUnanswered();
+        String reason = order(orderId).failureReason();
+        int sent = commands(orderId).size();
+
+        saga.resolve(orderId, OrderStatus.CANCELLED, "olga", "the payment was voided at the provider");
+
+        assertThat(order(orderId).status()).isEqualTo(OrderStatus.CANCELLED);
+        assertThat(order(orderId).failureReason()).isEqualTo(reason);
+        assertThat(commandsAfter(orderId, sent)).containsExactly("ReleaseStock");
     }
 
     /** Undoing has begun, so the stock may be back on the shelf or the payment voided: confirming would promise both. */
@@ -207,14 +253,12 @@ class OrderInterventionTest {
     void lateAnswersDoNotChangeAnOrderResolvedByHand() {
         UUID confirmed = settlementUnanswered();
         saga.resolve(confirmed, OrderStatus.CONFIRMED, "olga", "checked");
-        UUID cancelled = settlementUnanswered();
+        UUID cancelled = cancellationUnanswered();
         saga.resolve(cancelled, OrderStatus.CANCELLED, "olga", "checked");
-        UUID cancelledWhileUndoing = cancellationUnanswered();
-        saga.resolve(cancelledWhileUndoing, OrderStatus.CANCELLED, "olga", "checked");
 
-        assertThat(List.of(confirmed, cancelled, cancelledWhileUndoing)).extracting(id -> order(id).status())
-                .containsExactly(OrderStatus.CONFIRMED, OrderStatus.CANCELLED, OrderStatus.CANCELLED);
-        for (UUID orderId : List.of(confirmed, cancelled, cancelledWhileUndoing)) {
+        assertThat(List.of(confirmed, cancelled)).extracting(id -> order(id).status())
+                .containsExactly(OrderStatus.CONFIRMED, OrderStatus.CANCELLED);
+        for (UUID orderId : List.of(confirmed, cancelled)) {
             Order before = order(orderId);
             int sent = commands(orderId).size();
             for (SagaEvent late : List.of(
@@ -259,7 +303,7 @@ class OrderInterventionTest {
                     () -> saga.on(settled) == OrderSaga.Outcome.APPLIED);
 
             assertThat(accepted).as("round " + round).containsExactlyInAnyOrder(true, false);
-            assertThat(order(orderId).status()).isEqualTo(accepted.getFirst() ? OrderStatus.CANCELLED : OrderStatus.CONFIRMED);
+            assertThat(order(orderId).status()).isEqualTo(accepted.getFirst() ? OrderStatus.CANCELLING : OrderStatus.CONFIRMED);
         }
     }
 

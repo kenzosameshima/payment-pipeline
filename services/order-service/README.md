@@ -75,7 +75,9 @@ unanswered after the retries, a refused void, or a settlement of the wrong payme
 NEEDS_ATTENTION --late answer----------------------------> CONFIRMED or CANCELLED
                 --operator: retry, compensation pending--> CANCELLING
                 --operator: retry, none pending----------> AWAITING_SETTLEMENT
-                --operator: resolve----------------------> CONFIRMED (only if no compensation is pending) or CANCELLED
+                --operator: confirm, none pending--------> CONFIRMED
+                --operator: cancel, none pending---------> CANCELLING (both)
+                --operator: cancel, compensation pending-> CANCELLED
 ```
 
 | Status | Meaning |
@@ -121,12 +123,15 @@ curl -X POST localhost:8083/api/v1/orders/7b1c6e2a-.../resolve -H "Authorization
 - **Retry first.** It asks again for what was left unanswered: the pending undoing steps, or else the settlement. The
   attempts start again, so the order finishes on an answer or comes back to `NEEDS_ATTENTION`. Asking twice is safe: a
   payment that was settled is not settled again, the answer is repeated.
-- **Resolve closes the order by hand** and moves no money, so check the payment at the provider and put it right first.
-  `CONFIRMED` is refused while an undoing step is pending, because the stock or the payment may already be gone.
-  `CANCELLED` also releases the stock. It does **not** void or refund the payment. Later answers no longer change
-  the order.
-- **Do not cancel while the payment service is still asking the provider to capture.** The capture can succeed afterwards, and
-  the order would be cancelled and paid for. Retry until the settlement is answered, or be sure of the payment's final state.
+- **Resolve as `CONFIRMED`** closes the order, so check at the provider that the payment was taken. It is refused while an
+  undoing step is pending, because the stock or the payment may already be gone.
+- **Resolve as `CANCELLED`, nothing being undone yet** (the settlement was never confirmed): the payment is voided and the
+  stock released first, so the answer says `CANCELLING`, and the order is `CANCELLED` once both are confirmed. If the money
+  was taken, the void is refused and the order comes back to `NEEDS_ATTENTION`, to be refunded.
+- **Resolve as `CANCELLED`, an undoing step pending** (the void was refused, or never answered): closes the order at once and
+  releases the stock. It does **not** void or refund the payment, so do that at the provider first. If the void was only never
+  answered, retry instead: the payment may still be taken. The reconciliation checks the payments of orders closed this way.
+- **A closed order stays closed.** Later answers no longer change it.
 - **Everything is recorded**, in the transaction that does it: `GET /api/v1/orders/{id}/interventions` lists who did what,
   when and why, oldest first.
 
@@ -199,7 +204,7 @@ docker compose up --build        # the whole stack; the order service is on :808
 | `SagaEventParserTest` | Which messages are the saga's, which are skipped (not an order's, an unknown type), which are malformed |
 | `OrderSagaTest` | Real PostgreSQL: the happy path and every failure path, redelivery, stale and unknown-order events, 20 concurrent deliveries, **two contradictory answers racing (exactly one wins)**, and a failure while sending a command leaving the order where it was |
 | `OrderSagaTimeoutTest` | Every wait running out: cancel or retry, only unconfirmed steps resent, the settlement retried and never undone, `NEEDS_ATTENTION`, late confirmations healing the order, finished orders never timed out, **4 simultaneous scans handle 30 overdue orders once each** |
-| `OrderInterventionTest` | Real PostgreSQL: retrying a settlement and pending compensations, a retry unanswered again, closing by hand both ways, **no confirming an order that is being undone**, late answers after it, two operators or an operator and an answer at once, the record |
+| `OrderInterventionTest` | Real PostgreSQL: retrying a settlement and pending compensations, a retry unanswered again, confirming and cancelling by hand, **a cancelled order that turns out to be paid**, **no confirming an order that is being undone**, late answers after it, two operators or an operator and an answer at once, the record |
 | `OrderOperatorApiTest` | Real PostgreSQL over HTTP: retry, resolve, interventions and export, with their scopes, validation, refusals and paging |
 | `OrderApiTest` | Real PostgreSQL over HTTP: 202 and the saga's first command, a replay identical to the original while the order has not moved (the saga is off in this suite), 30 concurrent requests with one key, reuse of a key, validation, reading and listing, metrics |
 | `OrderAccessTest` | Real PostgreSQL over HTTP: tokens that are missing or cannot be trusted, each operation's scope, a route without a rule, **somebody else's order answering exactly like an unknown one**, one key used by two callers, orders without an owner, no start without a key |

@@ -111,17 +111,19 @@ class OrderOperatorApiTest {
 
     @Test
     void anOperatorClosesAnOrderEitherWay() {
-        for (String status : List.of("CONFIRMED", "CANCELLED")) {
+        // Cancelling has to undo the payment and the stock first, so the order is not closed yet.
+        for (Map.Entry<String, String> expected : Map.of("CONFIRMED", "CONFIRMED", "CANCELLED", "CANCELLING").entrySet()) {
             UUID orderId = settlementUnanswered();
+            String status = expected.getValue();
 
-            ResponseEntity<String> resolved = post(olga, orderId, "resolve", resolution(status));
+            ResponseEntity<String> resolved = post(olga, orderId, "resolve", resolution(expected.getKey()));
 
             assertThat(resolved.getStatusCode().value()).isEqualTo(200);
             assertThat(JsonPath.<String>read(resolved.getBody(), "$.status")).isEqualTo(status);
             String interventions = get(olga, orderId + "/interventions").getBody();
             assertThat(JsonPath.<List<String>>read(interventions, "$[*].action")).containsExactly("RESOLVE");
             assertThat(JsonPath.<List<String>>read(interventions, "$[*].statusAfter")).containsExactly(status);
-            assertThat(post(olga, orderId, "resolve", resolution(status)).getStatusCode().value()).as("once").isEqualTo(409);
+            assertThat(post(olga, orderId, "resolve", resolution(expected.getKey())).getStatusCode().value()).as("once").isEqualTo(409);
         }
     }
 
@@ -136,7 +138,9 @@ class OrderOperatorApiTest {
 
         assertThat(refused.getStatusCode().value()).isEqualTo(409);
         assertThat(JsonPath.<String>read(refused.getBody(), "$.detail")).contains("being undone").contains("payment void");
-        assertThat(post(olga, orderId, "resolve", resolution("CANCELLED")).getStatusCode().value()).isEqualTo(200);
+        ResponseEntity<String> closed = post(olga, orderId, "resolve", resolution("CANCELLED"));
+        assertThat(closed.getStatusCode().value()).isEqualTo(200);
+        assertThat(JsonPath.<String>read(closed.getBody(), "$.status")).isEqualTo("CANCELLED");
     }
 
     @Test
