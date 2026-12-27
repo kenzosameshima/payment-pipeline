@@ -49,8 +49,6 @@ has anything to publish and the provider owes no answer. Then:
 
 ## How it differs from docker-compose.yml
 
-- The broker writes a message to disk before it acknowledges it (`write_caching_default=false`). As the image comes, it
-  acknowledges first, so killing it can lose acknowledged messages, and no service could make up for that.
 - The payment service waits 1 s for a database connection instead of 30 s, so that it uses up its attempts during a short
   outage.
 
