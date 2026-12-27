@@ -30,6 +30,9 @@ spring:
       heartbeat-interval: 3s
       properties:
         session.timeout.ms: 10000
+        # A consumer that starts before its topic exists looks for it again this often. The default is 5 minutes, in which
+        # the first orders of a new broker timed out.
+        metadata.max.age.ms: 10000
     listener:
       ack-mode: record
       # Handling a message continues the trace in its header, and is timed as spring_kafka_listener_seconds.
