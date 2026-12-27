@@ -15,7 +15,7 @@ import org.springframework.stereotype.Component;
  * commits (ack mode RECORD), so a crash re-delivers the event and the ledger absorbs the duplicate.
  *
  * Failures are handled by the container's error handler, not here: transient ones are retried with
- * backoff, malformed messages go straight to the dead-letter topic (see {@link KafkaErrorHandling}).
+ * backoff, malformed messages go straight to the dead-letter topic.
  */
 @Component
 public class PaymentEventListener {
