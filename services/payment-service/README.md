@@ -54,7 +54,7 @@ commits, so a failed commit is never reported as success.
 
 ## API Usage
 
-All endpoints require the `Idempotency-Key` header to ensure idempotent processing, and a token:
+Every `POST` requires the `Idempotency-Key` header to ensure idempotent processing, and every request a token:
 
 | Request | Scope | Whose payments |
 |---------|-------|----------------|
@@ -62,6 +62,7 @@ All endpoints require the `Idempotency-Key` header to ensure idempotent processi
 | `POST /api/v1/payments/{id}/authorize` | `payments:write` | The caller's own |
 | `POST /api/v1/payments/{id}/authorize` | `payments:operate` | Anybody's |
 | `POST /api/v1/payments/{id}/settle` | `payments:operate` | Anybody's |
+| `GET /api/v1/payments/export` | `payments:operate` | Everybody's |
 
 Without a valid token the answer is `401`; without the scope, or for a route that has no rule, `403`. **Somebody else's
 payment answers `404`**, exactly like an id that does not exist, and so does a payment made for an order unless the caller is
@@ -143,6 +144,19 @@ curl -X POST http://localhost:8080/api/v1/payments/550e8400-e29b-41d4-a716-44665
     "settlementReference": "SET-20260410-001"
   }'
 ```
+
+### Export Payments
+
+`GET /api/v1/payments/export?after=<id>&limit=<1..500>` lists every payment, ordered by id, strictly after the given one; an
+empty array is the end. `limit` is 500 if left out. It is what [reconciliation](../../tools/reconciliation/README.md) reads.
+
+```json
+[{"id":"550e8400-e29b-41d4-a716-446655440000","orderId":null,"status":"CREATED","amount":"125.5000","currency":"USD","updatedAt":"2026-04-10T10:15:30.123456Z"}]
+```
+
+The amount is a string, and `orderId` is null for a payment made over HTTP. `updatedAt` is when the payment **or what was
+asked of the provider about it** last changed, so it can be later than the `updatedAt` of the other responses: while the
+provider is being asked, the payment is not at rest, even if its status is old.
 
 ## Technology Stack
 
