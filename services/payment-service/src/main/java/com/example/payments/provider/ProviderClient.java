@@ -42,6 +42,7 @@ public class ProviderClient {
                         case AUTHORIZE -> "/v1/authorizations";
                         case CAPTURE -> "/v1/captures";
                         case VOID -> "/v1/voids";
+                        case REFUND -> "/v1/refunds";
                     })
                     .header("Idempotency-Key", operation.id().toString())
                     .body(operation.kind() == ProviderOperation.Kind.AUTHORIZE

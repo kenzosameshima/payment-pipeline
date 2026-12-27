@@ -92,6 +92,18 @@ class ProducedEventsContractTest {
             handle(Commands.voidPayment(orderId));
             return forOrder(orderId, "PaymentVoidRejected");
         });
+        producers.put("payment-refunded", () -> {
+            UUID orderId = authorized();
+            handle(Commands.settle(orderId));
+            handle(Commands.refund(orderId));
+            return forOrder(orderId, "PaymentRefunded");
+        });
+        producers.put("payment-refund-rejected", () -> {
+            UUID orderId = authorized();
+            handle(Commands.voidPayment(orderId));
+            handle(Commands.refund(orderId));
+            return forOrder(orderId, "PaymentRefundRejected");
+        });
         producers.put("payment-created-over-http", () -> overHttp("PaymentCreated"));
         producers.put("payment-authorized-over-http", () -> overHttp("PaymentAuthorized"));
         producers.put("payment-settled-over-http", () -> overHttp("PaymentSettled"));

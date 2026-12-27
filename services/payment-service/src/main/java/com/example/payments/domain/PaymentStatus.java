@@ -7,5 +7,7 @@ public enum PaymentStatus {
     /** Refused at authorization (terminal). */
     DECLINED,
     /** Cancelled before settlement, from CREATED or AUTHORIZED (terminal). */
-    VOIDED
+    VOIDED,
+    /** Settled, and then the whole amount was given back (terminal). */
+    REFUNDED
 }

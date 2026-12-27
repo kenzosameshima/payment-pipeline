@@ -257,6 +257,123 @@ class ProviderFailureTest {
         assertThat(status()).isEqualTo("VOIDED");
     }
 
+    // ---- refunds -----------------------------------------------------------------------------------------------
+
+    @Test
+    void aRefundWhoseAnswerWasLostThreeTimesGivesTheMoneyBackOnce() {
+        settled();
+        commands.handle(Commands.refund(orderId));
+        provider.failNext(Fault.LOSE_RESPONSE, Fault.LOSE_RESPONSE, Fault.LOSE_RESPONSE);
+
+        worker.runReady();
+
+        assertThat(held("status")).as("the provider gave the money back").isEqualTo("REFUNDED");
+        assertThat(status()).as("and this service does not know").isEqualTo("SETTLED");
+        assertThat(commands.handle(Commands.refund(orderId))).as("the sender's retry adds nothing").isEqualTo(Outcome.IN_PROGRESS);
+
+        runWhatIsPending();
+
+        assertThat(operation(Kind.REFUND).attempts()).isEqualTo(4);
+        assertThat(status()).isEqualTo("REFUNDED");
+        assertThat(held("refunds")).isEqualTo(1);
+        assertThat(held("captures")).isEqualTo(1);
+        assertThat(events()).containsExactly("PaymentCreated", "PaymentAuthorized", "PaymentSettled", "PaymentRefunded");
+    }
+
+    @Test
+    void aRefundWaitsForAProviderThatIsDown() {
+        settled();
+        commands.handle(Commands.refund(orderId));
+        provider.failNext(Fault.UNAVAILABLE);
+
+        worker.runReady();
+
+        assertThat(status()).as("no answer is not a refusal").isEqualTo("SETTLED");
+        assertThat(events()).endsWith("PaymentSettled");
+        assertThat(worker.runReady()).as("not due yet").isZero();
+        runWhatIsPending();
+        assertThat(status()).isEqualTo("REFUNDED");
+        assertThat(held("refunds")).isEqualTo(1);
+    }
+
+    @Test
+    void aProcessThatDiesBeforeOrAfterTheCallRefundsOnce() {
+        settled();
+        commands.handle(Commands.refund(orderId));
+        ProviderOperation taken = operations.claimReady(1, Duration.ofSeconds(15)).get(0); // and the process is gone, before the call
+
+        assertThat(worker.runReady()).as("the operation is still leased to the dead process").isZero();
+        jdbc.update("UPDATE provider_operations SET next_attempt_at = now() - interval '1 second' WHERE id = ?", taken.id());
+        ProviderOperation again = operations.claimReady(1, Duration.ofSeconds(15)).get(0);
+        assertThat(again.id()).as("the same idempotency key").isEqualTo(taken.id());
+        client.send(again, payment()); // and this one is gone after the call
+        assertThat(status()).isEqualTo("SETTLED");
+        runWhatIsPending();
+
+        assertThat(status()).isEqualTo("REFUNDED");
+        assertThat(held("refunds")).isEqualTo(1);
+        assertThat(events()).containsOnlyOnce("PaymentRefunded");
+    }
+
+    /** Settled before there was a provider, so the provider has nothing to give back. */
+    @Test
+    void aRefundTheProviderRefusesIsRejectedEveryTimeItIsAsked() {
+        commands.handle(Commands.authorize(orderId, "10", "USD"));
+        jdbc.update("UPDATE payments SET status = 'SETTLED' WHERE order_id = ?", orderId);
+        jdbc.update("DELETE FROM provider_operations WHERE payment_id = ?", payment().getId());
+
+        commands.handle(Commands.refund(orderId));
+        worker.runReady();
+
+        assertThat(commands.handle(Commands.refund(orderId))).isEqualTo(Outcome.REJECTED);
+        assertThat(worker.runReady()).as("the provider is not asked again").isZero();
+        assertThat(status()).isEqualTo("SETTLED");
+        assertThat(events()).containsExactly("PaymentCreated", "PaymentRefundRejected", "PaymentRefundRejected");
+        assertThat(jdbc.queryForList("SELECT payload FROM outbox_events WHERE aggregate_id = ? AND event_type = 'PaymentRefundRejected'",
+                String.class, payment().getId())).allSatisfy(event -> {
+            assertThat(JsonPath.<String>read(event, "$.status")).isEqualTo("SETTLED");
+            assertThat(JsonPath.<String>read(event, "$.reason")).isEqualTo("There is no capture to refund: the payment is NONE");
+        });
+    }
+
+    @Test
+    void aRefundAskedForBeforeTheCaptureIsAnsweredIsRejectedAndTheCaptureGoesOn() {
+        authorized();
+        commands.handle(Commands.settle(orderId));
+        provider.failNext(Fault.LOSE_RESPONSE);
+        worker.runReady();
+
+        assertThat(commands.handle(Commands.refund(orderId))).as("whether there is money to give back is not known yet").isEqualTo(Outcome.REJECTED);
+        runWhatIsPending();
+
+        assertThat(status()).isEqualTo("SETTLED");
+        assertThat(held("refunds")).isEqualTo(0);
+        assertThat(events()).endsWith("PaymentAuthorized", "PaymentRefundRejected", "PaymentSettled");
+
+        assertThat(commands.handle(Commands.refund(orderId))).as("now it is").isEqualTo(Outcome.REQUESTED);
+        runWhatIsPending();
+        assertThat(status()).isEqualTo("REFUNDED");
+    }
+
+    /** Whichever gets the payment first, the refund is either made after the capture or not at all. */
+    @Test
+    void aRefundThatRacesTheCapturesAnswerNeverOvertakesIt() {
+        authorized();
+        commands.handle(Commands.settle(orderId));
+
+        CompletableFuture<Integer> capture = CompletableFuture.supplyAsync(worker::runReady);
+        CompletableFuture<Outcome> refund = CompletableFuture.supplyAsync(() -> commands.handle(Commands.refund(orderId)));
+        capture.join();
+        boolean asked = refund.join() == Outcome.REQUESTED;
+        runWhatIsPending();
+
+        assertThat(status()).isEqualTo(asked ? "REFUNDED" : "SETTLED");
+        assertThat(held("status")).isEqualTo(asked ? "REFUNDED" : "CAPTURED");
+        assertThat(held("captures")).isEqualTo(1);
+        assertThat(held("refunds")).isEqualTo(asked ? 1 : 0);
+        assertThat(events()).containsOnlyOnce("PaymentSettled");
+    }
+
     // ---- how the call is made ----------------------------------------------------------------------------------
 
     @Test
@@ -293,6 +410,13 @@ class ProviderFailureTest {
         commands.handle(Commands.authorize(orderId, "10", "USD"));
         worker.runReady();
         assertThat(status()).isEqualTo("AUTHORIZED");
+    }
+
+    private void settled() {
+        authorized();
+        commands.handle(Commands.settle(orderId));
+        worker.runReady();
+        assertThat(status()).isEqualTo("SETTLED");
     }
 
     /** Lets the backoffs and the leases run out, until nothing is left. */

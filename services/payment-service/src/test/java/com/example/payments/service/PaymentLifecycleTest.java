@@ -93,10 +93,26 @@ class PaymentLifecycleTest {
     }
 
     @Test
+    void refundsASettledPaymentAndNoOther() {
+        Payment payment = lifecycle.refund(lifecycle.settle(authorized()));
+
+        assertThat(payment.getStatus()).isEqualTo(PaymentStatus.REFUNDED);
+        assertThat(payment.getRefundedAt()).isNotNull();
+        assertThat(payment.getSettledAt()).as("it was settled all the same").isNotNull();
+        assertThat(events(payment)).containsExactly("PaymentCreated", "PaymentAuthorized", "PaymentSettled", "PaymentRefunded");
+
+        for (Payment other : List.of(created(), authorized(), lifecycle.decline(created(), "no"), lifecycle.voidPayment(created()), payment)) {
+            assertThatThrownBy(() -> lifecycle.refund(other)).isInstanceOf(InvalidPaymentStateException.class)
+                    .hasMessage("Only SETTLED payments can be refunded");
+        }
+    }
+
+    @Test
     void refusesEveryTransitionTheStateMachineDoesNotAllow() {
         Payment settled = lifecycle.settle(authorized());
         Payment declined = lifecycle.decline(created(), "no");
         Payment voided = lifecycle.voidPayment(authorized());
+        Payment refunded = lifecycle.refund(lifecycle.settle(authorized()));
 
         assertThatThrownBy(() -> lifecycle.voidPayment(settled)).isInstanceOf(InvalidPaymentStateException.class)
                 .hasMessage("Only CREATED or AUTHORIZED payments can be voided");
@@ -110,6 +126,10 @@ class PaymentLifecycleTest {
         assertThatThrownBy(() -> lifecycle.settle(voided)).isInstanceOf(InvalidPaymentStateException.class);
         assertThatThrownBy(() -> lifecycle.authorize(voided)).isInstanceOf(InvalidPaymentStateException.class);
         assertThatThrownBy(() -> lifecycle.voidPayment(voided)).isInstanceOf(InvalidPaymentStateException.class);
+
+        assertThatThrownBy(() -> lifecycle.authorize(refunded)).isInstanceOf(InvalidPaymentStateException.class);
+        assertThatThrownBy(() -> lifecycle.settle(refunded)).isInstanceOf(InvalidPaymentStateException.class);
+        assertThatThrownBy(() -> lifecycle.voidPayment(refunded)).isInstanceOf(InvalidPaymentStateException.class);
     }
 
     @Test

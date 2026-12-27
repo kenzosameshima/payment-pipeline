@@ -14,7 +14,8 @@ public record ProviderOperation(UUID id, UUID paymentId, Kind kind, Status statu
     public enum Kind {
         AUTHORIZE,
         CAPTURE,
-        VOID
+        VOID,
+        REFUND
     }
 
     public enum Status {

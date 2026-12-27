@@ -24,6 +24,10 @@ public final class Commands {
         return new PaymentCommand(UUID.randomUUID(), CommandType.VOID_PAYMENT, orderId, null, null);
     }
 
+    public static PaymentCommand refund(UUID orderId) {
+        return new PaymentCommand(UUID.randomUUID(), CommandType.REFUND_PAYMENT, orderId, null, null);
+    }
+
     /** The JSON body the order service puts on the topic for this command. */
     public static String json(PaymentCommand command) {
         String amount = command.amount() == null ? "" : ",\"amount\":\"" + command.amount().toPlainString() + "\"";

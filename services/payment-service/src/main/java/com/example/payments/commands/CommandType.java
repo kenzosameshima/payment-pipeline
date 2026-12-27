@@ -11,7 +11,8 @@ public enum CommandType {
 
     AUTHORIZE_PAYMENT("AuthorizePayment"),
     SETTLE_PAYMENT("SettlePayment"),
-    VOID_PAYMENT("VoidPayment");
+    VOID_PAYMENT("VoidPayment"),
+    REFUND_PAYMENT("RefundPayment");
 
     private final String wireName;
 
