@@ -73,6 +73,24 @@ in the order they were sent: a compensation cannot overtake the step it undoes.
 (undone), or `NEEDS_ATTENTION` (automation has given up). The status and the reason are on the order, and
 `orders_by_status{status="NEEDS_ATTENTION"}` is the metric to alert on.
 
+**An operator retries or closes, and nothing else.** `NEEDS_ATTENTION` would otherwise be a dead end unless a late answer
+turned up.
+
+- *Retry* puts the order back where it was waiting, `CANCELLING` if a compensation is pending and `AWAITING_SETTLEMENT` if
+  not, and sends the same commands again. It needs no logic of its own: the participants are idempotent by state, and the
+  existing answers and timeouts finish the order or bring it back.
+- *Resolve* closes the order as `CONFIRMED` or `CANCELLED` after a person has checked. It moves no money. Confirming is
+  refused while a compensation is pending. That is enough: an order reaches `NEEDS_ATTENTION` with nothing pending only from
+  the settlement, before anything was undone, because the last confirmed compensation makes it `CANCELLED`. Cancelling
+  releases the stock, which is safe to repeat, but leaves the payment to the person.
+- Both take the order's lock, so two operators, or an operator and a late answer, take turns, and the second finds the order
+  no longer in `NEEDS_ATTENTION`. After a resolution every later answer is ignored.
+- Who did what, and why, is written to `order_interventions` in the same transaction and never changed.
+
+The saga cannot check what the operator says about the payment. A `PaymentSettled` that arrives after an order was cancelled by
+hand is ignored, so such an order has been paid for. Finding that is the work of a reconciliation, which reads the orders'
+export.
+
 ## Consequences
 
 - **The client sees an asynchronous order.** `POST /orders` answers `202 Accepted` once the order and its first
