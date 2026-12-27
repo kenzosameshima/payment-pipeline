@@ -1,6 +1,7 @@
 package com.example.messaging.outbox;
 
 import org.apache.kafka.clients.producer.ProducerRecord;
+import org.springframework.kafka.KafkaException;
 import org.springframework.kafka.core.KafkaTemplate;
 
 import java.nio.charset.StandardCharsets;
@@ -39,6 +40,9 @@ public class KafkaOutboxPublisher implements OutboxPublisher {
             throw new OutboxPublishException("Interrupted while publishing event " + record.eventId(), ex);
         } catch (ExecutionException | TimeoutException ex) {
             throw new OutboxPublishException("Broker did not acknowledge event " + record.eventId(), ex);
+        } catch (KafkaException | org.apache.kafka.common.KafkaException ex) {
+            // send() itself throws when it fails before there is anything to wait for, e.g. no metadata within max.block.ms.
+            throw new OutboxPublishException("Could not send event " + record.eventId(), ex);
         }
     }
 
