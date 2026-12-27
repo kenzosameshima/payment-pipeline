@@ -1,15 +1,16 @@
 # Ledger Service
 
-Consumes the payment service's events from Kafka and keeps the settled total per currency. It is
-the pipeline's example of an **idempotent consumer**: however many times an event is delivered, and
-however often processing fails, each settlement is counted exactly once. The design and trade-offs are
-in [ADR 0002](../../docs/adr/0002-idempotent-consumers-retries-and-dead-letters.md).
+Consumes the payment service's events from Kafka and keeps the books: an immutable **double-entry journal**, and the
+total per currency. It is the pipeline's example of an **idempotent consumer**: however many times an event is delivered,
+and however often processing fails, each settlement is counted exactly once. The design and trade-offs are in
+[ADR 0002](../../docs/adr/0002-idempotent-consumers-retries-and-dead-letters.md) (the consumer) and
+[ADR 0007](../../docs/adr/0007-double-entry-ledger.md) (the journal).
 
 ## What it does
 
 | Event (topic `payment.events`) | Effect |
 |--------------------------------|--------|
-| `PaymentSettled` | Writes a ledger entry and adds the amount to the currency's balance |
+| `PaymentSettled` | Writes a journal entry with its two postings and adds the amount to the currency's balance |
 | `PaymentCreated`, `PaymentAuthorized`, anything else | Ignored (no trace, no failure) |
 
 ```bash
@@ -20,11 +21,27 @@ curl -H "Authorization: Bearer $TOKEN" localhost:8081/api/v1/ledger/balances
 
 | Request | |
 |---|---|
-| `GET /api/v1/ledger/balances` | The settled total and the number of payments per currency |
-| `GET /api/v1/ledger/entries?after=<paymentId>&limit=<1..500>` | The entries `{"paymentId","amount","currency","recordedAt"}`, ordered by payment id, strictly after the given one; an empty array is the end. `limit` is 500 if left out |
-| `GET /api/v1/ledger/balances/check` | Each balance (`total`, `entries`) next to what its entries add up to (`entriesTotal`, `entriesCount`), read in one database snapshot, so the two can be compared while settlements arrive. It adds up all entries |
+| `GET /api/v1/ledger/balances` | What the provider owes us and the number of journal entries per currency. Without refunds, that is the settled total and the number of payments |
+| `GET /api/v1/ledger/entries?after=<paymentId>&limit=<1..500>` | The settled payments `{"paymentId","amount","currency","recordedAt"}`, ordered by payment id, strictly after the given one; an empty array is the end. `limit` is 500 if left out |
+| `GET /api/v1/ledger/balances/check` | Each balance (`total`, `entries`) next to what the journal adds up to (`entriesTotal`, `entriesCount`), read in one database snapshot, so the two can be compared while settlements arrive. It adds up the whole journal |
+| `GET /api/v1/ledger/accounts` | The balance of every account per currency, `{"currency","account","balance"}`, added up from all postings. Debits are positive and credits negative, so each currency adds up to zero. An account without postings is not listed |
 
-The last two are for [reconciliation](../../tools/reconciliation/README.md); their amounts are strings.
+The last three are for audits, `entries` and `balances/check` for [reconciliation](../../tools/reconciliation/README.md) in
+particular; their amounts are strings.
+
+## The journal
+
+An entry (`journal_entries`) is one fact about one payment. Its postings (`journal_postings`) move the amount between accounts
+and add up to zero. A debit is positive, a credit negative.
+
+| Account | Meaning | Settlement |
+|---------|---------|------------|
+| `PROVIDER_RECEIVABLE` | What the payment provider owes us. This is the `total` in `/balances` | `+amount` |
+| `SALES` | What was sold | `-amount` |
+| `REFUNDS` | What was given back. Nothing writes it yet | |
+
+The database refuses, whoever asks: an entry that does not add up to zero or has no postings, and any `UPDATE`, `DELETE` or
+`TRUNCATE` of the two tables. A mistake is corrected by another entry.
 
 ## Access
 
@@ -38,8 +55,9 @@ are described in the [http-security library](../../libs/http-security/README.md)
 - **Exactly-once effect.** Each event id is recorded in `processed_events` in the same transaction as the
   entry and the balance increment, using `INSERT ... ON CONFLICT DO NOTHING`. A duplicate does nothing;
   a failure after the claim rolls the claim back so a retry can still apply it.
-- **A payment settles once.** `ledger_entries.payment_id` is unique, so a second settlement event with a
+- **A payment settles once.** `journal_entries` is unique per payment and kind, so a second settlement event with a
   different event id is dropped (`already_settled`).
+- **The books always balance.** All postings of a currency add up to zero, and what is written is never changed.
 - **No lost updates.** The balance is changed with an atomic upsert increment, not read-modify-write, so
   concurrent consumers cannot overwrite each other.
 - **A database outage is waited out.** Events are retried until the database is back and none is dead-lettered.
@@ -61,6 +79,26 @@ To reprocess a dead letter after fixing the cause, republish its body to `paymen
 
 Endpoints: `/actuator/health/liveness` and `/actuator/health/readiness` (public), `/actuator/prometheus` (needs a token with
 the scope `metrics:read`).
+
+### Deploying the version with the journal
+
+Migration V3 turns the settled payments into journal entries and drops the table they were in.
+
+1. Run the [reconciliation](../../tools/reconciliation/README.md). If it reports `LEDGER_BALANCE_MISMATCH`, V3 will fail too.
+2. **Stop every instance of the older version**, then take a backup. An old instance cannot run beside the new schema: it would
+   dead-letter every settlement. The events wait in Kafka meanwhile.
+3. Start the new version. If the converted entries do not add up to the balances, it logs which currencies differ, rolls back
+   and does not start; the old tables are as they were, and the old version can be started again.
+
+To correct such a difference, find out first which side is wrong. If it is the balance, rebuild it, with no instance
+running, and start the new version again:
+
+```sql
+BEGIN;
+DELETE FROM balances;
+INSERT INTO balances SELECT currency, sum(amount), count(*) FROM ledger_entries GROUP BY currency;
+COMMIT;
+```
 
 ## Configuration
 
@@ -88,8 +126,10 @@ docker compose up --build ledger-service     # also starts its database and Redp
 | Suite | What it proves |
 |-------|----------------|
 | `PaymentEventParserTest` | What is accepted and rejected, including producer fields it does not know yet |
-| `LedgerServiceTest` | Real PostgreSQL: duplicate counted once, 20 concurrent deliveries apply once, 30 concurrent settlements lose no update, a failure after the claim releases it, purge |
+| `JournalIntegrityTest` | Real PostgreSQL: entries that do not balance or have no postings are refused, and so is every change to what is written |
+| `JournalMigrationTest` | A V2 database with data: nothing changes or gets lost, books that disagree are refused and left alone, a settlement being written is waited for |
+| `LedgerServiceTest` | Real PostgreSQL: duplicate counted once, 20 concurrent deliveries apply once, 30 concurrent settlements lose no update, a failure after the claim releases it, purge. After every test the books balance |
 | `LedgerConsumerKafkaTest` | Real PostgreSQL and Redpanda: applied, duplicate once, retried then applied once, dead-lettered after the retries while later events flow and the offset is committed, malformed dead-lettered without a retry |
 | `LedgerAccessTest` | Real PostgreSQL over HTTP: who may read the balances and the metrics, a route without a rule, no start without a key |
-| `LedgerExportTest` | Real PostgreSQL over HTTP: the entries in pages, each balance next to its entries, access and refused parameters |
+| `LedgerExportTest` | Real PostgreSQL over HTTP: the entries in pages, each balance next to its entries, the accounts, a place for refunds, access and refused parameters |
 | `LedgerReplayTest` | Rewinds the consumer group to offset 0 so every event is redelivered, and shows nothing changes |

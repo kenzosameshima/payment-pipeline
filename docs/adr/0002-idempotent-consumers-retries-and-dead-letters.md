@@ -21,7 +21,7 @@ transaction that writes the ledger entry and increments the balance. The insert 
 - If anything fails after the claim, the claim rolls back with the effect, so a retry can still apply
   the event. An event is never marked done without its effect, nor applied without being marked.
 
-**A second guard on the business key.** `ledger_entries.payment_id` is unique, so a payment settles
+**A second guard on the business key.** `journal_entries` is unique per payment and kind, so a payment settles
 once even if a buggy producer emitted two settlement events with different event ids. This is also
 why purging old dedup records is safe (below).
 

@@ -52,7 +52,7 @@ public class LedgerService {
         if (!processedMessages.claim(event.eventId())) {
             return Outcome.DUPLICATE;
         }
-        if (!repository.insertEntry(event, now)) {
+        if (!repository.insertSettlement(event, now)) {
             // Defence in depth: the event id was new, but the payment is already settled. Counting it
             // again would overstate the balance, so the event is recorded as seen and otherwise dropped.
             log.warn("Payment {} is already settled; ignoring event {}", event.paymentId(), event.eventId());

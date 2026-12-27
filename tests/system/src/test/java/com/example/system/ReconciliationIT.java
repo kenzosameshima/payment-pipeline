@@ -6,6 +6,7 @@ import com.example.system.support.Pipeline;
 import com.example.system.support.PipelineExtension;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.jdbc.core.simple.JdbcClient;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -38,9 +39,16 @@ class ReconciliationIT {
         orders.assertConsistent();
     }
 
+    /** The ledger's database refuses to change an entry, except to an operator with the rights to switch that off. */
     private static void moveEntry(Pipeline pipeline, String from, String to) {
-        int moved = pipeline.ledgerDatabase().sql().sql("UPDATE ledger_entries SET payment_id = :to::uuid WHERE payment_id = :from::uuid")
-                .param("from", from).param("to", to).update();
-        assertThat(moved).isEqualTo(1);
+        JdbcClient ledger = pipeline.ledgerDatabase().sql();
+        ledger.sql("ALTER TABLE journal_entries DISABLE TRIGGER journal_entries_immutable").update();
+        try {
+            int moved = ledger.sql("UPDATE journal_entries SET payment_id = :to::uuid WHERE payment_id = :from::uuid")
+                    .param("from", from).param("to", to).update();
+            assertThat(moved).isEqualTo(1);
+        } finally {
+            ledger.sql("ALTER TABLE journal_entries ENABLE TRIGGER journal_entries_immutable").update();
+        }
     }
 }

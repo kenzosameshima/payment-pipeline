@@ -7,11 +7,12 @@ import org.springframework.stereotype.Repository;
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
- * Plain SQL on purpose. Every write here is a single atomic statement (an insert that tolerates a
- * conflict, or an increment), so concurrent consumers never read-modify-write and never need an
+ * Plain SQL on purpose. Every write here only adds (an insert, of which the first tolerates a
+ * conflict, or an atomic increment), so concurrent consumers never read-modify-write and never need an
  * application-level lock.
  */
 @Repository
@@ -23,22 +24,39 @@ public class LedgerRepository {
         this.jdbc = jdbc;
     }
 
-    /** Returns false if this payment already has an entry (settled once, whatever the event id). */
-    boolean insertEntry(PaymentEvent event, OffsetDateTime now) {
-        return jdbc.sql("""
-                        INSERT INTO ledger_entries
-                            (payment_id, event_id, merchant_reference, amount, currency, settled_at, recorded_at)
-                        VALUES (:paymentId, :eventId, :merchantReference, :amount, :currency, :settledAt, :now)
-                        ON CONFLICT (payment_id) DO NOTHING
+    /**
+     * Writes a settlement: the provider owes us the money (a debit, positive), and it was earned (a credit, negative).
+     * Returns false if this payment already has one (settled once, whatever the event id).
+     */
+    boolean insertSettlement(PaymentEvent event, OffsetDateTime now) {
+        Optional<Long> entry = jdbc.sql("""
+                        INSERT INTO journal_entries
+                            (payment_id, kind, event_id, merchant_reference, currency, occurred_at, recorded_at)
+                        VALUES (:paymentId, 'SETTLEMENT', :eventId, :merchantReference, :currency, :occurredAt, :now)
+                        ON CONFLICT (payment_id, kind) DO NOTHING
+                        RETURNING id
                         """)
                 .param("paymentId", event.paymentId())
                 .param("eventId", event.eventId())
                 .param("merchantReference", event.merchantReference())
+                .param("currency", event.currency())
+                .param("occurredAt", event.occurredAt())
+                .param("now", now)
+                .query(Long.class)
+                .optional();
+        if (entry.isEmpty()) {
+            return false;
+        }
+        jdbc.sql("""
+                        INSERT INTO journal_postings (entry_id, account, amount, currency)
+                        VALUES (:entry, 'PROVIDER_RECEIVABLE', :amount, :currency),
+                               (:entry, 'SALES', -:amount, :currency)
+                        """)
+                .param("entry", entry.get())
                 .param("amount", event.amount())
                 .param("currency", event.currency())
-                .param("settledAt", event.occurredAt())
-                .param("now", now)
-                .update() == 1;
+                .update();
+        return true;
     }
 
     void addToBalance(String currency, BigDecimal amount) {
@@ -60,11 +78,25 @@ public class LedgerRepository {
                 .list();
     }
 
-    /** The entries after this payment id (null for the first ones), ordered by it. */
+    /** What every account holds, from the postings themselves. An account nothing was posted to is not listed. */
+    public List<AccountBalance> accountBalances() {
+        return jdbc.sql("""
+                        SELECT currency, account, sum(amount) AS balance
+                        FROM journal_postings GROUP BY currency, account ORDER BY currency, account
+                        """)
+                .query(AccountBalance.class)
+                .list();
+    }
+
+    /** The settled payments after this payment id (null for the first ones), ordered by it. */
     public List<LedgerEntry> entriesAfter(UUID after, int limit) {
-        JdbcClient.StatementSpec query = jdbc.sql("SELECT payment_id, amount, currency, recorded_at FROM ledger_entries "
-                        + (after == null ? "" : "WHERE payment_id > :after ")
-                        + "ORDER BY payment_id LIMIT :limit")
+        JdbcClient.StatementSpec query = jdbc.sql("""
+                        SELECT e.payment_id, p.amount, e.currency, e.recorded_at
+                        FROM journal_entries e
+                        JOIN journal_postings p ON p.entry_id = e.id AND p.account = 'PROVIDER_RECEIVABLE'
+                        WHERE e.kind = 'SETTLEMENT' %s
+                        ORDER BY e.payment_id LIMIT :limit
+                        """.formatted(after == null ? "" : "AND e.payment_id > :after"))
                 .param("limit", limit);
         return (after == null ? query : query.param("after", after)).query(LedgerEntry.class).list();
     }
@@ -78,8 +110,10 @@ public class LedgerRepository {
                         SELECT currency, COALESCE(b.total, 0) AS total, COALESCE(b.entries, 0) AS entries,
                                COALESCE(e.total, 0) AS entries_total, COALESCE(e.entries, 0) AS entries_count
                         FROM balances b
-                        FULL JOIN (SELECT currency, sum(amount) AS total, count(*) AS entries
-                                   FROM ledger_entries GROUP BY currency) e USING (currency)
+                        FULL JOIN (SELECT j.currency, sum(p.amount) AS total, count(*) AS entries
+                                   FROM journal_entries j
+                                   LEFT JOIN journal_postings p ON p.entry_id = j.id AND p.account = 'PROVIDER_RECEIVABLE'
+                                   GROUP BY j.currency) e USING (currency)
                         ORDER BY currency
                         """)
                 .query(BalanceCheck.class)
