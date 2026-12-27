@@ -63,6 +63,46 @@ class ProviderSimulatorTest {
     }
 
     @Test
+    void refundsACapturedPaymentOnce() throws Exception {
+        authorize("a", "10.00");
+        post("captures", "c");
+
+        assertThat(result(post("refunds", "r"))).isEqualTo("APPROVED");
+
+        assertThat(result(post("refunds", "r"))).as("the same key").isEqualTo("APPROVED");
+        assertThat(result(post("refunds", "another key"))).isEqualTo("REFUSED");
+        assertThat(result(post("voids", "v"))).as("refunded money cannot be voided").isEqualTo("REFUSED");
+        assertThat(result(post("captures", "c2"))).isEqualTo("REFUSED");
+        assertThat(held("refunds")).isEqualTo(1);
+        assertThat(held("captures")).as("it was captured all the same").isEqualTo(1);
+        assertThat(this.<String>field("status")).isEqualTo("REFUNDED");
+    }
+
+    @Test
+    void refundsOnlyWhatWasCapturedAndSaysWhy() throws Exception {
+        assertThat(reason(post("refunds", "r1"))).isEqualTo("There is no capture to refund: the payment is NONE");
+        authorize("a", "10.00");
+        assertThat(reason(post("refunds", "r2"))).isEqualTo("There is no capture to refund: the payment is AUTHORIZED");
+        post("voids", "v");
+        assertThat(reason(post("refunds", "r3"))).isEqualTo("There is no capture to refund: the payment is VOIDED");
+        assertThat(held("refunds")).isZero();
+    }
+
+    @Test
+    void bothFaultsApplyToARefund() throws Exception {
+        authorize("a", "10.00");
+        post("captures", "c");
+        simulator.failNext(Fault.UNAVAILABLE, Fault.LOSE_RESPONSE);
+
+        assertThat(post("refunds", "r").statusCode()).isEqualTo(503);
+        assertThat(held("refunds")).as("unavailable").isZero();
+        assertThatThrownBy(() -> post("refunds", "r")).isInstanceOf(IOException.class);
+        assertThat(held("refunds")).as("done, but the answer was lost").isEqualTo(1);
+        assertThat(result(post("refunds", "r"))).isEqualTo("APPROVED");
+        assertThat(held("refunds")).isEqualTo(1);
+    }
+
+    @Test
     void anUnavailableProviderDoesNothing() throws Exception {
         send("POST", "/simulator/faults", null, "{\"fault\":\"UNAVAILABLE\",\"count\":1}");
 
@@ -87,6 +127,7 @@ class ProviderSimulatorTest {
     void listsTheSameFieldsAsForOnePayment() throws Exception {
         authorize("a", "10.00");
         post("captures", "c");
+        post("refunds", "r");
 
         assertThat(list("").body()).isEqualTo("[" + send("GET", "/v1/payments/" + paymentId, null, "").body() + "]");
     }
@@ -117,11 +158,20 @@ class ProviderSimulatorTest {
     }
 
     private int held(String field) throws Exception {
+        return this.<Integer>field(field);
+    }
+
+    private <T> T field(String field) throws Exception {
         return JsonPath.read(send("GET", "/v1/payments/" + paymentId, null, "").body(), "$." + field);
     }
 
     private static String result(HttpResponse<String> response) {
         return JsonPath.read(response.body(), "$.result");
+    }
+
+    private static String reason(HttpResponse<String> response) {
+        assertThat(result(response)).isEqualTo("REFUSED");
+        return JsonPath.read(response.body(), "$.reason");
     }
 
     private HttpResponse<String> send(String method, String path, String key, String body) throws Exception {
