@@ -1,5 +1,8 @@
 package com.example.payments.api;
 
+import com.example.payments.commands.PaymentCommandHandler;
+import com.example.payments.commands.PaymentCommandHandler.Outcome;
+import com.example.payments.support.Commands;
 import com.example.payments.support.PaymentApi;
 import com.example.payments.support.PostgresTestConfig;
 import com.jayway.jsonpath.JsonPath;
@@ -10,7 +13,9 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.ResponseEntity;
+import org.springframework.jdbc.core.JdbcTemplate;
 
+import java.util.List;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -22,6 +27,12 @@ class PaymentRulesTest {
 
     @Autowired
     private TestRestTemplate http;
+
+    @Autowired
+    private PaymentCommandHandler commands;
+
+    @Autowired
+    private JdbcTemplate jdbc;
 
     private PaymentApi api;
 
@@ -47,6 +58,44 @@ class PaymentRulesTest {
         assertThat(api.create(key(), "ORDER-1", "10", "ZZZ").getStatusCode().value()).as("not a currency").isEqualTo(400);
         assertThat(api.create(key(), "ORDER-1", "10.123", "KWD").getStatusCode().value()).as("KWD has 3 decimals").isEqualTo(201);
         assertThat(api.create(key(), "ORDER-1", "10.5000", "USD").getStatusCode().value()).as("trailing zeros are not decimals").isEqualTo(201);
+    }
+
+    /** The merchant reference is free text, so a caller can write an order's id in it. */
+    @Test
+    void aPaymentMadeOverHttpNeverStandsInForAnOrdersPayment() {
+        UUID orderId = UUID.randomUUID();
+        String cheap = PaymentApi.paymentIdOf(api.create(key(), orderId.toString(), "0.01", "USD"));
+        api.authorize(cheap, key());
+
+        assertThat(commands.handle(Commands.authorize(orderId, "500", "USD"))).isEqualTo(Outcome.AUTHORIZED);
+        assertThat(commands.handle(Commands.settle(orderId))).isEqualTo(Outcome.SETTLED);
+
+        assertThat(events("PaymentSettled", orderId)).singleElement().satisfies(event -> {
+            assertThat(JsonPath.<String>read(event, "$.amount")).isEqualTo("500.0000");
+            assertThat(JsonPath.<String>read(event, "$.orderId")).isEqualTo(orderId.toString());
+        });
+        assertThat(events("PaymentAuthorized", orderId)).filteredOn(event -> event.contains(cheap))
+                .as("nothing says it is the order's").singleElement().asString().doesNotContain("orderId");
+    }
+
+    @Test
+    void anOrdersPaymentCannotBeMovedOverHttp() {
+        UUID orderId = UUID.randomUUID();
+        commands.handle(Commands.authorize(orderId, "500", "USD"));
+        String paymentId = JsonPath.read(events("PaymentAuthorized", orderId).get(0), "$.paymentId");
+
+        for (ResponseEntity<String> response : List.of(api.settle(paymentId, key()), api.authorize(paymentId, key()))) {
+            assertThat(response.getStatusCode().value()).isEqualTo(409);
+            assertThat(JsonPath.<String>read(response.getBody(), "$.errorCode")).isEqualTo("PAYMENT_BELONGS_TO_ORDER");
+        }
+
+        assertThat(events("PaymentSettled", orderId)).isEmpty();
+        assertThat(commands.handle(Commands.settle(orderId))).as("the order still can").isEqualTo(Outcome.SETTLED);
+    }
+
+    private List<String> events(String type, UUID merchantReference) {
+        return jdbc.queryForList("SELECT payload FROM outbox_events WHERE event_type = ? AND payload LIKE ? ORDER BY id",
+                String.class, type, "%\"merchantReference\":\"" + merchantReference + "\"%");
     }
 
     private static String status(ResponseEntity<String> response) {

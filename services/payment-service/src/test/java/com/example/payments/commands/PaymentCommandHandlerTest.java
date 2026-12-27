@@ -241,11 +241,37 @@ class PaymentCommandHandlerTest {
     // ---- no payment ------------------------------------------------------------------------------------------
 
     @Test
-    void commandsForAnOrderWithoutAPaymentChangeNothing() {
+    void settlingAnOrderWithoutAPaymentChangesNothing() {
         UUID orderId = UUID.randomUUID();
 
         assertThat(handler.handle(Commands.settle(orderId))).isEqualTo(Outcome.PAYMENT_NOT_FOUND);
-        assertThat(handler.handle(Commands.voidPayment(orderId))).isEqualTo(Outcome.PAYMENT_NOT_FOUND);
+
+        assertThat(paymentCount(orderId)).isZero();
+    }
+
+    @Test
+    void voidingAnOrderWithoutAPaymentAnswersEveryTime() {
+        UUID orderId = UUID.randomUUID();
+
+        assertThat(handler.handle(Commands.voidPayment(orderId))).isEqualTo(Outcome.VOIDED);
+        assertThat(handler.handle(Commands.voidPayment(orderId))).as("a retry is answered again").isEqualTo(Outcome.ALREADY_DONE);
+
+        List<String> events = jdbc.queryForList("SELECT payload FROM outbox_events WHERE aggregate_id = ?", String.class, orderId);
+        assertThat(events).hasSize(2).allSatisfy(event -> {
+            assertThat(JsonPath.<String>read(event, "$.eventType")).isEqualTo("PaymentVoided");
+            assertThat(JsonPath.<String>read(event, "$.orderId")).isEqualTo(orderId.toString());
+            assertThat(JsonPath.<String>read(event, "$.reason")).contains("no payment");
+        });
+        assertThat(paymentCount(orderId)).isZero();
+    }
+
+    /** The authorization was dead-lettered, the order given up, and then someone reprocessed the dead letter. */
+    @Test
+    void anAuthorizationThatArrivesAfterItsVoidDoesNotAuthorizeAnything() {
+        UUID orderId = UUID.randomUUID();
+        handler.handle(Commands.voidPayment(orderId));
+
+        assertThat(handler.handle(Commands.authorize(orderId, "100", "USD"))).isEqualTo(Outcome.ALREADY_DONE);
 
         assertThat(paymentCount(orderId)).isZero();
     }

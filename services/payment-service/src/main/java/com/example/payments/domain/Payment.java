@@ -22,6 +22,10 @@ public class Payment {
     @Column(name = "merchant_reference", nullable = false, length = 128)
     private String merchantReference;
 
+    /** The order this payment was made for; null for a payment made over the HTTP API. Only commands set it. */
+    @Column(name = "order_id", unique = true, updatable = false)
+    private UUID orderId;
+
     @Column(nullable = false, precision = 19, scale = 4)
     private BigDecimal amount;
 
@@ -68,6 +72,14 @@ public class Payment {
 
     public void setMerchantReference(String merchantReference) {
         this.merchantReference = merchantReference;
+    }
+
+    public UUID getOrderId() {
+        return orderId;
+    }
+
+    public void setOrderId(UUID orderId) {
+        this.orderId = orderId;
     }
 
     public BigDecimal getAmount() {

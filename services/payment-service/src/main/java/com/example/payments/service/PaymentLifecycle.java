@@ -52,10 +52,20 @@ public class PaymentLifecycle {
     }
 
     public Payment create(String merchantReference, BigDecimal amount, String currency) {
+        return create(null, merchantReference, amount, currency);
+    }
+
+    /** A payment for an order. Its merchant reference is the order id too, for whoever reads it; nothing looks it up by that. */
+    public Payment createForOrder(UUID orderId, BigDecimal amount, String currency) {
+        return create(orderId, orderId.toString(), amount, currency);
+    }
+
+    private Payment create(UUID orderId, String merchantReference, BigDecimal amount, String currency) {
         OffsetDateTime now = MessagingTime.now();
 
         Payment payment = new Payment();
         payment.setId(UUID.randomUUID());
+        payment.setOrderId(orderId);
         payment.setMerchantReference(merchantReference);
         payment.setAmount(amount.setScale(AMOUNT_SCALE));
         payment.setCurrency(currency.toUpperCase(Locale.ROOT));
