@@ -1,6 +1,6 @@
 # Payment Processing API
 
-REST API for payment creation, authorization, and settlement with idempotent processing guarantees, optimistic locking and standardized error handling. It is the first service of the [payment-pipeline](../../README.md).
+REST API for payment creation, authorization, settlement and refunds with idempotent processing guarantees, optimistic locking and standardized error handling. It is the first service of the [payment-pipeline](../../README.md).
 
 ## Quick Start
 
@@ -62,6 +62,7 @@ Every `POST` requires the `Idempotency-Key` header to ensure idempotent processi
 | `POST /api/v1/payments/{id}/authorize` | `payments:write` | The caller's own |
 | `POST /api/v1/payments/{id}/authorize` | `payments:operate` | Anybody's |
 | `POST /api/v1/payments/{id}/settle` | `payments:operate` | Anybody's |
+| `POST /api/v1/payments/{id}/refund` | `payments:operate` | Anybody's |
 | `GET /api/v1/payments/export` | `payments:operate` or `reconciliation:read` | Everybody's |
 
 Without a valid token the answer is `401`; without the scope, or for a route that has no rule, `403`. **Somebody else's
@@ -127,11 +128,11 @@ curl -X POST http://localhost:8080/api/v1/payments/550e8400-e29b-41d4-a716-44665
 An amount over `payments.authorization-limit` (default 10000.00) is declined: the answer is still `200`, with
 `"status": "DECLINED"`, so check the status.
 
-A payment made for an order is moved only by the order's commands. Authorizing or settling it here is refused with
+A payment made for an order is moved only by the order's commands. Authorizing, settling or refunding it here is refused with
 `PAYMENT_BELONGS_TO_ORDER`.
 
 If the payment provider has not answered in time, the response is `202` with the payment still `CREATED` (or, for a
-settlement, `AUTHORIZED`). The service keeps asking; repeat the request with the same key to learn the outcome.
+settlement, `AUTHORIZED`; for a refund, `SETTLED`). The service keeps asking; repeat the request with the same key to learn the outcome.
 
 ### Settle Payment
 
@@ -144,6 +145,23 @@ curl -X POST http://localhost:8080/api/v1/payments/550e8400-e29b-41d4-a716-44665
     "settlementReference": "SET-20260410-001"
   }'
 ```
+
+### Refund Payment
+
+```bash
+curl -X POST http://localhost:8080/api/v1/payments/550e8400-e29b-41d4-a716-446655440000/refund \
+  -H "Authorization: Bearer $OPERATOR" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: unique-key-004" \
+  -d '{
+    "reason": "The customer sent it back"
+  }'
+```
+
+Gives the whole amount back; there are no partial refunds. The `reason` is required, at most 500 characters, and is kept
+with the token's subject in `payment_refund_requests`. A payment that is not `SETTLED`, or whose refund was already asked
+for, answers `409` with `PAYMENT_NOT_REFUNDABLE`. If the provider refuses, the answer is `422` with `PAYMENT_REFUSED`, the
+payment stays `SETTLED`, and the provider is not asked again.
 
 ### Export Payments
 
@@ -196,18 +214,18 @@ src/
 ## Payment State Machine
 
 ```
-CREATED --authorize--> AUTHORIZED --settle--> SETTLED
+CREATED --authorize--> AUTHORIZED --settle--> SETTLED --refund--> REFUNDED
    |                       |
    +--decline--> DECLINED  +--void--> VOIDED     (void is also allowed from CREATED)
 ```
 
-The HTTP API creates, authorizes (or declines, over the limit) and settles; **voiding happens only through commands** (below). Invalid
-transitions are rejected with HTTP 422 over HTTP, and with a rejection event over Kafka. The transitions live in
+The HTTP API creates, authorizes (or declines, over the limit), settles and refunds; **voiding happens only through commands** (below). Invalid
+transitions are rejected with HTTP 422 over HTTP (409 for a refund), and with a rejection event over Kafka. The transitions live in
 `PaymentLifecycle`, which both paths share, and `PaymentLifecycleTest` pins down every allowed and every refused one.
 
 ## The Payment Provider
 
-Authorizing, settling and voiding ask an external payment provider (`payments.provider.base-url`; in development,
+Authorizing, settling, voiding and refunding ask an external payment provider (`payments.provider.base-url`; in development,
 [provider-simulator](../provider-simulator/README.md)). The request is committed to `provider_operations` first, the call is made with no
 transaction open, and the answer is applied in another transaction. Without an answer the provider is asked again, with the
 same idempotency key, until it answers, so a lost answer neither loses a payment nor takes it twice. An amount over
@@ -228,7 +246,7 @@ Each operation uses idempotency keys scoped to the caller and the operation, and
 5. Later retries with the same key replay the persisted result, identical to the original response.
 6. If business logic fails, the transaction rolls back and the marker with it, so the key can be reused.
 7. **A key names one request.** The marker stores a SHA-256 fingerprint of what the key was first used for (merchant
-   reference, amount and currency for a create; the payment id for authorize and settle). The same key with a different
+   reference, amount and currency for a create; the payment id for authorize and settle; the payment id and the reason for a refund). The same key with a different
    request is refused with HTTP 409 `IDEMPOTENCY_KEY_REUSED` and nothing is executed, instead of being answered with the
    first request's result as if the new one had run.
 8. **A key belongs to its caller**, the token's `sub`. Two callers can use the same key; neither sees the other's result.
@@ -254,7 +272,10 @@ metrics come from the shared [messaging library](../../libs/messaging/README.md)
 | `PaymentDeclined` | a `CREATED` payment is refused at authorization; the body has a `reason` |
 | `PaymentVoided` | a `CREATED` or `AUTHORIZED` payment is cancelled |
 | `PaymentSettlementRejected` | a settle command found the payment not `AUTHORIZED`; the state is unchanged and `reason` says why |
-| `PaymentVoidRejected` | a void command found the payment already `SETTLED`; the state is unchanged and `reason` says why |
+| `PaymentVoidRejected` | a void command found the payment already `SETTLED` or `REFUNDED`; the state is unchanged and `reason` says why |
+| `PaymentRefunded` | a `SETTLED` payment is refunded, always in full |
+| `PaymentRefundRejected` | a refund command found the payment not `SETTLED`, or the provider refused the refund; the state is unchanged and `reason` says why |
+
 Topic `payment.events`, **keyed by `paymentId`** so the events of one payment share a partition
 and are consumed in order. Headers: `event-id` and `event-type`. Body (schema version 1):
 
@@ -303,20 +324,21 @@ Every command carries a `commandId`; the payment it concerns is found by its `or
 |---------|------|--------------|
 | `AuthorizePayment` (`orderId`, `amount`, `currency`) | Creates the payment and asks the provider to authorize it, or declines it if the amount exceeds `payments.authorization-limit` (default 10000.00) | A payment for the order already exists, or the order was voided before it had one: nothing changes |
 | `SettlePayment` (`orderId`) | Asks the provider to settle an `AUTHORIZED` payment | Already `SETTLED`: nothing changes, and `PaymentSettled` is sent again. Any other state: `PaymentSettlementRejected` |
-| `VoidPayment` (`orderId`) | Voids a `CREATED` or `AUTHORIZED` payment, at the provider too if it may know of it | Already `VOIDED` or `DECLINED`: nothing changes, and `PaymentVoided` is sent again (with a `reason` for a declined payment). No payment: the order is remembered as voided and `PaymentVoided` is sent, with a `reason`. `SETTLED`: `PaymentVoidRejected` |
+| `VoidPayment` (`orderId`) | Voids a `CREATED` or `AUTHORIZED` payment, at the provider too if it may know of it | Already `VOIDED` or `DECLINED`: nothing changes, and `PaymentVoided` is sent again (with a `reason` for a declined payment). No payment: the order is remembered as voided and `PaymentVoided` is sent, with a `reason`. `SETTLED` or `REFUNDED`: `PaymentVoidRejected` |
+| `RefundPayment` (`orderId`) | Asks the provider to give back the whole amount of a `SETTLED` payment | Already `REFUNDED`: nothing changes, and `PaymentRefunded` is sent again. Any other state, also while the settlement has no answer yet: `PaymentRefundRejected` |
 
 - **Exactly-once effect.** The command id is claimed in the transaction that applies it, so a redelivered command does
   nothing, 20 concurrent deliveries apply it once, and a failure after the claim releases it for the retry.
 - **Answered when the provider answers.** The event that answers a command follows the provider's decision. A command
   repeated in the meantime adds nothing, and is answered by the same event. A refused settlement is a
-  `PaymentSettlementRejected`.
+  `PaymentSettlementRejected`, and a refused refund a `PaymentRefundRejected`; asking again gets the same refusal.
 - **Idempotent by state, and retried commands always answer.** A command for a state the payment is already in
-  changes nothing. A settle or void, which the sender retries when it has not heard back, is acknowledged again, so a
+  changes nothing. A settle, void or refund, which the sender retries when it has not heard back, is acknowledged again, so a
   sender that missed the first answer (or got it in a state that no longer wanted it) converges instead of waiting for
   ever. The extra acknowledgement is harmless: a sender ignores an answer it no longer needs. Authorizing is not
   retried, so a repeated authorization for an order is simply ignored.
 - **The sender hears every outcome.** When a command cannot be applied, the state stays as it is and a rejection
-  event says why, otherwise the saga would wait for ever. A settle for an order with no payment is the exception: it is logged and counted
+  event says why, otherwise the saga would wait for ever. A settle or refund for an order with no payment is the exception: it is logged and counted
   (`payments_commands_total{outcome="PAYMENT_NOT_FOUND"}`); commands of one order are applied in order, so it means the sender is wrong.
 - **Malformed commands are not guessed at.** A message that is not JSON, lacks a field, has an amount the column
   would round, or names an unknown command type goes straight to `payment.commands.DLT` with the failure in headers.
@@ -360,8 +382,9 @@ All API responses include standardized error envelopes with:
 | `IDEMPOTENCY_REQUEST_IN_PROGRESS` | 409 | Same key currently processing |
 | `IDEMPOTENCY_KEY_REUSED` | 409 | The key was already used for a different request, or before keys belonged to a caller |
 | `IDEMPOTENCY_KEY_CONFLICT` | 409 | Corrupted or inconsistent idempotency record |
-| `PAYMENT_REFUSED` | 422 | The payment provider refused the settlement; the payment is unchanged |
-| `PAYMENT_BELONGS_TO_ORDER` | 409 | The payment was made for an order, which authorizes and settles it |
+| `PAYMENT_REFUSED` | 422 | The payment provider refused the settlement or the refund; the payment is unchanged |
+| `PAYMENT_NOT_REFUNDABLE` | 409 | The payment is not `SETTLED`, or its refund was already asked for |
+| `PAYMENT_BELONGS_TO_ORDER` | 409 | The payment was made for an order, which authorizes, settles and refunds it |
 | `CONCURRENT_MODIFICATION` | 409 | Optimistic locking conflict |
 | `INVALID_PAYMENT_STATE` | 422 | State transition error |
 | `INTERNAL_SERVER_ERROR` | 500 | Server error; `details` is always empty, the cause is only in the service log |
@@ -377,9 +400,9 @@ Migrations apply automatically via Flyway on startup.
 - `owner` (VARCHAR 255, nullable) — The subject the payment belongs to; null for an order's payment and for payments older than this column
 - `amount` (NUMERIC 19,4) — Payment amount
 - `currency` (VARCHAR 3) — ISO 4217 currency code
-- `status` (VARCHAR 32) — CREATED | AUTHORIZED | SETTLED | DECLINED | VOIDED
+- `status` (VARCHAR 32) — CREATED | AUTHORIZED | SETTLED | DECLINED | VOIDED | REFUNDED
 - `version` (BIGINT) — Optimistic locking version column
-- `created_at`, `updated_at`, `authorized_at`, `settled_at` — Timestamps
+- `created_at`, `updated_at`, `authorized_at`, `settled_at`, `voided_at`, `refunded_at` — Timestamps
 
 **Idempotency Records Table:**
 - `id` (BIGSERIAL) — Primary key
@@ -392,9 +415,13 @@ Migrations apply automatically via Flyway on startup.
 - `updated_at` (TIMESTAMPTZ) — Last status update timestamp
 - **Unique constraint:** `(caller, operation, idempotency_key)`
 
-**Provider Operations Table:** what was asked of the payment provider: `payment_id` and `kind` (AUTHORIZE, CAPTURE, VOID;
+**Provider Operations Table:** what was asked of the payment provider: `payment_id` and `kind` (AUTHORIZE, CAPTURE, VOID, REFUND;
 unique together), `status` (PENDING, APPROVED, REFUSED, CANCELLED), `attempts`, `next_attempt_at`, the provider's
 reference or its reason for refusing. The `id` is the idempotency key of every attempt.
+
+**Payment Refund Requests Table:** who asked for each refund and why: `payment_id` (primary key: a payment is refunded once),
+`requested_by` (the token's subject, or the id of the command for an order's payment), `reason` (null for a command, which
+carries none) and `requested_at`. Written with the operation to ask the provider for, and never changed.
 
 **Voided Orders Table:** `order_id` (UUID, primary key) and `voided_at`. Orders voided before they had a payment.
 
@@ -412,19 +439,19 @@ Docker must be running: integration tests start a PostgreSQL 16 container with T
 | Suite | Style | What it covers |
 |-------|-------|----------------|
 | `PaymentConcurrencyTest` | Full HTTP, real PostgreSQL | 50 parallel requests: same-key replay, state-machine races, failed operations release their key, metrics, probes |
-| `ProviderFailureTest` | Full context, real PostgreSQL, the provider simulator over HTTP | A lost answer, a process that dies after the call, a provider that is down, refusals, voids that cross an unanswered call, concurrent workers |
+| `ProviderFailureTest` | Full context, real PostgreSQL, the provider simulator over HTTP | A lost answer, a process that dies after the call, a provider that is down, refusals, voids and refunds that cross an unanswered call, concurrent refunds, concurrent workers |
 | `PaymentServiceTest` | Full context, real PostgreSQL | Create, authorize, settle and error paths |
 | `PaymentLifecycleTest` | Persistence slice, real PostgreSQL | Every allowed transition of the state machine and every refused one, with the event each records |
 | `PaymentCommandParserTest` | Unit | What is accepted and rejected, including an unknown command type, an amount the column would round, and fields a later sender adds |
-| `PaymentCommandHandlerTest` | Full context, real PostgreSQL | Authorize, decline at and over the limit, settle, void, every rejection, redelivery, a different command for the same order, 20 concurrent deliveries, and a failure after the claim releasing the command |
+| `PaymentCommandHandlerTest` | Full context, real PostgreSQL | Authorize, decline at and over the limit, settle, void, refund, every rejection, redelivery, a different command for the same order, 20 concurrent deliveries, and a failure after the claim releasing the command |
 | `PaymentCommandConsumerTest` | Real PostgreSQL and a real Redpanda broker | Commands in, events out: authorize then settle, void, decline with its reason, a redelivered command producing no more events, and malformed or unknown commands dead-lettered while later ones still run |
 | `PaymentEventRecordingTest` | Full HTTP, real PostgreSQL | One event per transition and none for replays, parallel duplicates or rejected requests; refuses to write outside a transaction |
 | `PaymentEventAtomicityTest` | Full HTTP, real PostgreSQL | When the event cannot be written, neither the payment nor its idempotency key is persisted |
 | `PaymentEventDeliveryTest` | Real PostgreSQL and a real Redpanda broker | Events reach Kafka keyed by payment id, in order, with headers, and are never re-sent once acknowledged |
 | `IdempotencyServiceTest` | Unit (Mockito) | Claim, replay, in-progress and failure paths, a key reused for a different request, metric outcomes |
-| `IdempotencyKeyReuseTest` | Full HTTP, real PostgreSQL | A retry replays; the same key with a different create, authorize or settle is refused with 409 and runs nothing, and so is a key recorded before keys belonged to a caller |
+| `IdempotencyKeyReuseTest` | Full HTTP, real PostgreSQL | A retry replays; the same key with a different create, authorize, settle or refund is refused with 409 and runs nothing, and so is a key recorded before keys belonged to a caller |
 | `ApiErrorHandlingTest` | Full HTTP, real PostgreSQL | Malformed JSON, a bad payment id, a verb without a rule or a wrong media type answer 4xx, not 500; 500s and lock conflicts reveal nothing of the cause |
-| `PaymentRulesTest` | Full HTTP, real PostgreSQL | The authorization limit, decimals per currency, a payment made over HTTP never standing in for an order's, and an order's payment refused over HTTP |
+| `PaymentRulesTest` | Full HTTP, real PostgreSQL | The authorization limit, decimals per currency, a payment made over HTTP never standing in for an order's, an order's payment refused over HTTP, and which payments can be refunded and what is kept of it |
 | `PaymentAccessTest` | Full HTTP, real PostgreSQL | Tokens that are missing or cannot be trusted, each operation's scope, a route without a rule, somebody else's payment answering like an unknown one, one key used by two callers, no start without a key |
 | `CallerMigrationTest` | Real PostgreSQL | The migration keeps older payments and keys and gives them to nobody, and makes keys unique per caller |
 | `OrderIdMigrationTest` | Real PostgreSQL | The migration links existing payments to orders only if they were made by command |
