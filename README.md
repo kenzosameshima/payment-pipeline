@@ -5,8 +5,8 @@ duplicate messages, partial failures, participants that never answer, and broker
 through Kafka (Redpanda locally) using the transactional outbox, idempotent consumers, and an orchestrated saga
 with compensation and timeouts.
 
-> Status: work in progress. Milestones 1 to 6 are done (hardened base, transactional outbox, idempotent consumers,
-> order saga, failure injection, refunds with a double-entry ledger); see [docs/roadmap.md](docs/roadmap.md). Design decisions are in [docs/adr](docs/adr).
+> Status: work in progress. Milestones 1 to 7 are done (hardened base, transactional outbox, idempotent consumers,
+> order saga, failure injection, refunds with a double-entry ledger, observability and load testing); see [docs/roadmap.md](docs/roadmap.md). Design decisions are in [docs/adr](docs/adr).
 
 ## Architecture
 
@@ -53,6 +53,7 @@ the caller that made it, and so does an idempotency key. See [ADR 0004](docs/adr
 | `services/ledger-service` | Consumes payment events and records settlements and refunds in an immutable double-entry journal, exactly once, with bounded retries and a dead-letter topic (own PostgreSQL) |
 | `tools/reconciliation` | Compares orders, payments, the ledger and the payment provider, and reports every disagreement |
 | `tests/system` | Runs the real services together, kills services, the broker and a database, and checks that every service still tells the same story |
+| `tests/load` | Places orders at a steady rate and measures how long they take; with the bottleneck it found |
 | `contracts` | One example of every Kafka message, which producers and consumers are both tested against |
 | `docs/adr` | Architecture decision records |
 | `docs/operations.md` | How to watch the stack, find one order, and act on each alert |

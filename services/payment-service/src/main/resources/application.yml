@@ -71,6 +71,8 @@ payments:
     # Longer than one call can take: when it ends, another worker may repeat the call.
     lease: 15s
     max-backoff: 30s
+    # Per instance. With a provider that takes 300 ms, 32 calls at a time are about 100 operations a second.
+    max-concurrent-calls: 32
     worker:
       poll-interval: 200ms
 

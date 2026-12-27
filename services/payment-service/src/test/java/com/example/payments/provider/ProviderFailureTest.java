@@ -26,10 +26,14 @@ import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static com.example.httpsecurity.test.TestTokens.as;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 
@@ -450,6 +454,54 @@ class ProviderFailureTest {
 
         assertThat(runs.stream().mapToInt(CompletableFuture::join).sum()).isEqualTo(1);
         assertThat(operation(Kind.AUTHORIZE).attempts()).isEqualTo(1);
+    }
+
+    /** An unanswered call lasts until the read timeout, seconds later. Every other payment would wait for it. */
+    @Test
+    void aCallWithoutAnAnswerDoesNotHoldUpTheOthers() throws Exception {
+        CountDownLatch answer = new CountDownLatch(1);
+        UUID slow = UUID.randomUUID();
+        commands.handle(Commands.authorize(slow, "11", "USD"));
+        UUID slowPayment = payments.findByOrderId(slow).orElseThrow().getId();
+        doAnswer(call -> {
+            if (call.<Payment>getArgument(1).getId().equals(slowPayment)) {
+                answer.await(30, TimeUnit.SECONDS);
+            }
+            return call.callRealMethod();
+        }).when(client).send(any(), any());
+        try {
+            CompletableFuture<Integer> first = CompletableFuture.supplyAsync(worker::startReady);
+            assertThat(first.get(5, TimeUnit.SECONDS)).as("the run is over although the call is not").isEqualTo(1);
+
+            commands.handle(Commands.authorize(orderId, "10", "USD"));
+            assertThat(worker.startReady()).isEqualTo(1);
+            await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertThat(status()).isEqualTo("AUTHORIZED"));
+            assertThat(payments.findByOrderId(slow).orElseThrow().getStatus().name()).isEqualTo("CREATED");
+        } finally {
+            answer.countDown();
+        }
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
+                assertThat(payments.findByOrderId(slow).orElseThrow().getStatus().name()).isEqualTo("AUTHORIZED"));
+    }
+
+    @Test
+    void oneRunSendsEverythingThatIsReadyButNeverMoreAtOnceThanAllowed() {
+        AtomicInteger open = new AtomicInteger();
+        AtomicInteger most = new AtomicInteger();
+        doAnswer(call -> {
+            most.accumulateAndGet(open.incrementAndGet(), Math::max);
+            Thread.sleep(50);
+            open.decrementAndGet();
+            return call.callRealMethod();
+        }).when(client).send(any(), any());
+        for (int i = 0; i < 100; i++) {
+            commands.handle(Commands.authorize(UUID.randomUUID(), "10", "USD"));
+        }
+
+        assertThat(worker.runReady()).isEqualTo(100);
+
+        assertThat(most.get()).isBetween(2, 32);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM provider_operations WHERE status = 'PENDING'", Integer.class)).isZero();
     }
 
     // ---- helpers -----------------------------------------------------------------------------------------------

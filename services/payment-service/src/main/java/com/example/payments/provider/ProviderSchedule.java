@@ -22,7 +22,7 @@ public class ProviderSchedule {
     @Scheduled(fixedDelayString = "${payments.provider.worker.poll-interval:200ms}")
     public void poll() {
         try {
-            worker.runReady();
+            worker.startReady();
         } catch (RuntimeException ex) {
             // Never let a failure end the schedule: the next run retries.
             log.error("Provider worker run failed", ex);

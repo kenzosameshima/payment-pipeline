@@ -231,6 +231,9 @@ transaction open, and the answer is applied in another transaction. Without an a
 same idempotency key, until it answers, so a lost answer neither loses a payment nor takes it twice. An amount over
 the limit is declined without asking. See [ADR 0005](../../docs/adr/0005-payment-provider.md).
 
+One instance makes up to `payments.provider.max-concurrent-calls` (32) calls at a time from its worker, and a call without an
+answer does not hold up the others. How long the provider takes to answer decides how many operations a second that is.
+
 Metrics: `payments_provider_calls_total{kind,outcome}` (`approved`, `refused`, `no_answer`) and
 `payments_provider_oldest_pending_seconds`, the one to alert on: operations are never given up, so one that is never
 answered only shows up as age.
@@ -439,7 +442,7 @@ Docker must be running: integration tests start a PostgreSQL 16 container with T
 | Suite | Style | What it covers |
 |-------|-------|----------------|
 | `PaymentConcurrencyTest` | Full HTTP, real PostgreSQL | 50 parallel requests: same-key replay, state-machine races, failed operations release their key, metrics, probes |
-| `ProviderFailureTest` | Full context, real PostgreSQL, the provider simulator over HTTP | A lost answer, a process that dies after the call, a provider that is down, refusals, voids and refunds that cross an unanswered call, concurrent refunds, concurrent workers |
+| `ProviderFailureTest` | Full context, real PostgreSQL, the provider simulator over HTTP | A lost answer, a process that dies after the call, a provider that is down, refusals, voids and refunds that cross an unanswered call, concurrent refunds, concurrent workers, a call without an answer that holds up nobody, the limit on open calls |
 | `PaymentServiceTest` | Full context, real PostgreSQL | Create, authorize, settle and error paths |
 | `PaymentLifecycleTest` | Persistence slice, real PostgreSQL | Every allowed transition of the state machine and every refused one, with the event each records |
 | `PaymentCommandParserTest` | Unit | What is accepted and rejected, including an unknown command type, an amount the column would round, and fields a later sender adds |
@@ -482,6 +485,6 @@ GitHub Actions workflows (repository root):
 - [x] Metrics collection (Micrometer + Prometheus)
 - [x] Distributed tracing (OpenTelemetry)
 - [ ] OpenAPI/Swagger documentation
-- [ ] Load testing (Gatling/JMeter)
+- [x] Load testing (k6)
 - [ ] Data encryption at rest
 - [ ] Audit logging
