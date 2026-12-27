@@ -44,7 +44,8 @@ public class OrderOperatorController {
 
     /**
      * Confirms or cancels the order because a person has decided so. The answer is the order as it is now: cancelling one
-     * whose undoing has not begun starts it, so the order is CANCELLING until the payment is voided and the stock released.
+     * whose payment may still be taken undoes it first, so the order is CANCELLING until the payment is voided and the stock
+     * released.
      */
     @PostMapping("/{id}/resolve")
     public OrderResponse resolve(Caller caller, @PathVariable UUID id, @Valid @RequestBody ResolveRequest request) {

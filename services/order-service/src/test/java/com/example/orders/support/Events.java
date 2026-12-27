@@ -60,7 +60,11 @@ public final class Events {
     }
 
     public static SagaEvent paymentVoidRejected(UUID orderId, String status, String reason) {
-        return new SagaEvent(UUID.randomUUID(), SagaEventType.PAYMENT_VOID_REJECTED, orderId, UUID.randomUUID(), AMOUNT, CURRENCY, status, reason);
+        return paymentVoidRejected(orderId, UUID.randomUUID(), status, reason);
+    }
+
+    public static SagaEvent paymentVoidRejected(UUID orderId, UUID paymentId, String status, String reason) {
+        return new SagaEvent(UUID.randomUUID(), SagaEventType.PAYMENT_VOID_REJECTED, orderId, paymentId, AMOUNT, CURRENCY, status, reason);
     }
 
     public static SagaEvent paymentRefunded(UUID orderId, UUID paymentId) {

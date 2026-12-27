@@ -271,6 +271,70 @@ class OrderRefundTest {
         assertThat(order(orderId).status()).isEqualTo(OrderStatus.CANCELLED);
     }
 
+    /** The money is back, so the refused void has nothing left to undo: it is not "money taken". */
+    @Test
+    void aVoidRefusedBecauseThePaymentIsRefundedCountsAsUndone() {
+        UUID orderId = voidUnanswered();
+        UUID paymentId = order(orderId).paymentId();
+        String reason = order(orderId).failureReason();
+
+        assertThat(saga.on(Events.paymentVoidRejected(orderId, paymentId, "REFUNDED", "The payment is already REFUNDED and cannot be voided")))
+                .isEqualTo(Outcome.APPLIED);
+
+        assertThat(order(orderId).voidPaymentPending()).isFalse();
+        assertThat(order(orderId).failureReason()).isEqualTo(reason);
+        assertThatRefundIsRefused(orderId, "already refunded");
+        saga.on(Events.stockReleased(orderId));
+        assertThat(order(orderId).status()).isEqualTo(OrderStatus.CANCELLED);
+    }
+
+    @Test
+    void aVoidRefusedBecauseAnotherPaymentIsRefundedNeedsAPerson() {
+        UUID orderId = undoing();
+        UUID another = UUID.randomUUID();
+
+        saga.on(Events.paymentVoidRejected(orderId, another, "REFUNDED", "The payment is already REFUNDED and cannot be voided"));
+        saga.on(Events.stockReleased(orderId));
+
+        assertThat(order(orderId).status()).isEqualTo(OrderStatus.NEEDS_ATTENTION);
+        assertThat(order(orderId).failureReason()).contains(another.toString());
+    }
+
+    /** The authorization was answered after the order had been given up, so the order never heard of its payment. */
+    @Test
+    void anOrderThatNeverHeardOfItsPaymentLearnsWhichItIsFromTheRefusedVoid() {
+        UUID orderId = placed();
+        overdue(orderId);
+        saga.expireOverdue();
+        UUID paymentId = UUID.randomUUID();
+        saga.on(Events.paymentVoidRejected(orderId, paymentId, "SETTLED", "The payment is already SETTLED and cannot be voided"));
+
+        saga.refund(orderId, "olga", "the customer was charged");
+        saga.on(Events.paymentRefunded(orderId, paymentId));
+        saga.on(Events.stockReleased(orderId));
+
+        assertThat(order(orderId).status()).isEqualTo(OrderStatus.CANCELLED);
+        assertThat(order(orderId).paymentId()).isEqualTo(paymentId);
+    }
+
+    /** The first refund came before the settlement was answered, and was refused. The second, sent when nobody had heard, came after. */
+    @Test
+    void aRefundConfirmedAfterAnEarlierOneFoundNothingToRefundCounts() {
+        UUID orderId = settlementUnanswered();
+        UUID paymentId = order(orderId).paymentId();
+        saga.resolve(orderId, OrderStatus.CONFIRMED, "olga", "looks fine");
+        saga.refund(orderId, "olga", "returned");
+        overdue(orderId);
+        saga.expireOverdue();
+
+        saga.on(Events.paymentRefundRejected(orderId, "AUTHORIZED", "only SETTLED payments can be refunded"));
+        saga.on(Events.paymentSettled(orderId, paymentId));
+        assertThat(saga.on(Events.paymentRefunded(orderId, paymentId))).isEqualTo(Outcome.APPLIED);
+        saga.on(Events.stockReleased(orderId));
+
+        assertThat(order(orderId).status()).isEqualTo(OrderStatus.CANCELLED);
+    }
+
     // ---- no answer, late answers, repeated answers -----------------------------------------------------------------
 
     @Test
@@ -320,12 +384,11 @@ class OrderRefundTest {
         saga.on(answer);
         assertThat(saga.on(answer)).isEqualTo(Outcome.DUPLICATE);
         saga.on(Events.stockReleased(refunded));
-        UUID voiding = undoing();
         UUID onlyStockLeft = confirmed();
         saga.refund(onlyStockLeft, "olga", "returned");
         saga.on(Events.paymentRefunded(onlyStockLeft, order(onlyStockLeft).paymentId()));
 
-        for (UUID orderId : List.of(confirmed, refunded, voiding, onlyStockLeft)) {
+        for (UUID orderId : List.of(confirmed, refunded, onlyStockLeft)) {
             Order before = order(orderId);
             int sent = commands(orderId).size();
             for (SagaEvent late : List.of(

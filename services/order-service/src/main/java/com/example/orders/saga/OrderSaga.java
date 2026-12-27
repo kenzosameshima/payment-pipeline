@@ -31,10 +31,12 @@ import java.util.UUID;
  *      +--timeout-----------------+            +--timeout-----------------+                                   |
  *                                 v                                        v                                   v
  *                              CANCELLING (void payment)       CANCELLING (void payment, release stock)  CANCELLING (both)
- *                                 | PaymentVoided / StockReleased, each clearing its pending flag
+ *                                 | PaymentVoided / PaymentRefunded / StockReleased, each clearing its pending flag
  *                                 v
- *                             CANCELLED            (a compensation not confirmed after the retries, or a void of a payment
- *                                                   that is already settled: NEEDS_ATTENTION)
+ *                             CANCELLED            (a compensation not confirmed after the retries, or a void or refund that
+ *                                                   is refused: NEEDS_ATTENTION)
+ *
+ * CONFIRMED, or NEEDS_ATTENTION with the money taken --operator: refund--> CANCELLING (refund payment, release stock)
  * </pre>
  *
  * <b>Compensation.</b> A step is undone by a command that is idempotent by state and always answers, so it can be
@@ -43,11 +45,18 @@ import java.util.UUID;
  * NEEDS_ATTENTION instead of being compensated blindly; the settlement may have happened and the answer been lost.
  * A late PaymentSettled still resolves such an order to CONFIRMED.
  *
+ * <b>The money.</b> The order remembers whether the payment service has said that the money was taken. From then on a void is
+ * not enough: only a refund undoes the payment. A refund is asked for by an operator, never by the saga, and is a compensation
+ * like the others. A payment has a void or a refund pending, never both.
+ *
  * <b>Operators.</b> An order in NEEDS_ATTENTION can be retried (back to CANCELLING if a compensation is pending, else to
- * AWAITING_SETTLEMENT), confirmed by hand, or cancelled, which undoes it first unless that was tried already. Each intervention is recorded.
+ * AWAITING_SETTLEMENT), confirmed by hand, refunded if its money was taken, or cancelled. Cancelling undoes it first and closes it
+ * at once only when nothing more can be learned about its payment, so no order is closed while its customer may still be charged
+ * without anybody knowing. A CONFIRMED order can be refunded too. Each intervention is recorded.
  *
  * <b>The right payment.</b> An authorization for another amount or currency than the order's is voided, and a
- * settlement of another payment or amount goes to NEEDS_ATTENTION: neither ever confirms the order.
+ * settlement of another payment or amount goes to NEEDS_ATTENTION: neither ever confirms the order. Nor does a refund of
+ * another payment or amount cancel it.
  *
  * <b>Exactly once.</b> Every event is claimed by its id in the transaction that applies it, so a redelivery does
  * nothing. The order's row is locked while an event or a timeout is applied, so the two cannot interleave. An event
@@ -70,9 +79,10 @@ public class OrderSaga {
 
     private static final int MAX_REASON_LENGTH = 500;
 
-    /** The payment service's words for a payment whose money is only held, and for one whose money was taken. */
+    /** The payment service's words for a payment whose money is only held, was taken, and was given back. */
     private static final String AUTHORIZED = "AUTHORIZED";
     private static final String SETTLED = "SETTLED";
+    private static final String REFUNDED = "REFUNDED";
 
     private final OrderRepository orders;
     private final InterventionRepository interventions;
@@ -178,6 +188,7 @@ public class OrderSaga {
         if (!waiting && !cancelling(order)) {
             return false;
         }
+        learnPaymentId(order, event);
         boolean known = order.paymentTaken();
         if (!isTheOrdersPayment(order, event)) {
             // Money moved, but not the money this order is owed: neither confirming nor undoing it is right.
@@ -205,8 +216,7 @@ public class OrderSaga {
         if (order.status() != OrderStatus.AWAITING_SETTLEMENT) {
             return false;
         }
-        String why = event.reason() == null ? "unknown reason" : event.reason();
-        startCancelling(order, "The payment could not be settled: " + why, true, now);
+        startCancelling(order, "The payment could not be settled: " + why(event), true, now);
         return true;
     }
 
@@ -216,20 +226,27 @@ public class OrderSaga {
             return false;
         }
         order.setVoidPaymentPending(false);
+        order.setPaymentUndoFailed(false);
         resolveIfDone(order);
         return true;
     }
 
+    /** The money is back, which undoes the payment whether that was waited for or a void was. */
     private boolean paymentRefunded(Order order, SagaEvent event) {
-        if (!cancelling(order) || !order.refundPaymentPending()) {
+        if (!cancelling(order) || !order.voidPaymentPending() && !order.refundPaymentPending()) {
             return false;
         }
+        order.setVoidPaymentPending(false);
+        order.setRefundPaymentPending(true);
         if (!isTheOrdersPayment(order, event)) {
+            // Answered, but not with the refund this order needs. A person has to look; asking again repeats the answer.
+            order.setPaymentUndoFailed(true);
             needsAttention(order, "Payment " + event.paymentId() + " was refunded for " + money(event.amount(), event.currency())
                     + ", but the order expects payment " + order.paymentId() + " of " + money(order.amount(), order.currency()));
             return true;
         }
         order.setRefundPaymentPending(false);
+        order.setPaymentUndoFailed(false);
         order.setPaymentTaken(true);
         resolveIfDone(order);
         return true;
@@ -239,16 +256,18 @@ public class OrderSaga {
         if (!cancelling(order) || !order.refundPaymentPending()) {
             return false;
         }
-        String why = event.reason() == null ? "unknown reason" : event.reason();
-        if (AUTHORIZED.equals(event.paymentStatus())) {
-            // Confirmed by hand before the settlement was answered: it can still take the money, so it needs a void, not a refund.
-            order.setRefundPaymentPending(false);
-            order.setVoidPaymentPending(true);
-            order.setPaymentTaken(false);
-            needsAttention(order, "The payment could not be refunded because it is not settled, and must be voided: " + why);
-        } else {
-            needsAttention(order, "The payment could not be refunded: " + why);
+        if (SETTLED.equals(event.paymentStatus())) {
+            order.setPaymentUndoFailed(true);
+            needsAttention(order, "The payment could not be refunded: " + why(event));
+            return true;
         }
+        // There was nothing to refund, but that does not mean the customer is not charged: an order that was confirmed by hand may
+        // have a settlement still on its way. A void waits for that and says how it went.
+        order.setRefundPaymentPending(false);
+        order.setVoidPaymentPending(true);
+        order.setPaymentTaken(false);
+        order.setPaymentUndoFailed(false);
+        needsAttention(order, "The payment could not be refunded and must be voided: " + why(event));
         return true;
     }
 
@@ -265,11 +284,16 @@ public class OrderSaga {
         if (!cancelling(order) || !order.voidPaymentPending()) {
             return false;
         }
+        learnPaymentId(order, event);
+        if (REFUNDED.equals(event.paymentStatus())) {
+            return paymentRefunded(order, event);
+        }
         if (SETTLED.equals(event.paymentStatus())) {
             moneyTaken(order);
         }
-        needsAttention(order, "The payment could not be voided" + (order.paymentTaken() ? " and must be refunded" : "") + ": "
-                + (event.reason() == null ? "unknown reason" : event.reason()));
+        // Only held: a payment whose void was asked for is never settled afterwards, so the refusal is all there is to wait for.
+        order.setPaymentUndoFailed(AUTHORIZED.equals(event.paymentStatus()));
+        needsAttention(order, "The payment could not be voided" + (order.paymentTaken() ? " and must be refunded" : "") + ": " + why(event));
         return true;
     }
 
@@ -332,13 +356,17 @@ public class OrderSaga {
      * idempotent by state, so asking for something that did happen only repeats its answer. From here the order goes on
      * like any other: an answer finishes it, and the timeouts bring it back to NEEDS_ATTENTION if there is none.
      *
-     * @throws InterventionRefusedException if the order does not need attention
+     * @throws InterventionRefusedException if the order does not need attention, or needs a refund instead
      */
     @Transactional
     public void retry(UUID orderId, String operator, String note) {
         OffsetDateTime now = MessagingTime.now();
         Order order = lockNeedingAttention(orderId);
+        if (order.voidPaymentPending() && order.paymentTaken()) {
+            throw new InterventionRefusedException("The payment was taken, so asking for the void again does not give it back; refund it");
+        }
         if (compensationPending(order)) {
+            order.setPaymentUndoFailed(false);
             waitFor(order, OrderStatus.CANCELLING, properties.timeouts().compensation(), now);
             sendPendingCompensations(order);
         } else {
@@ -358,11 +386,14 @@ public class OrderSaga {
      * or still happen, and only the answer to the void tells. If the money was taken the void is refused, and the order
      * needs attention again, for a refund.
      *
-     * CANCELLED with a compensation pending closes the order at once: undoing it was tried, and the person says the payment
-     * has been put right, for example refunded. The stock is released once more, held or not. Nobody waits for that
-     * answer, because a release cannot be refused.
+     * CANCELLED with a void that was never answered undoes the order again, for the same reason.
      *
-     * @throws InterventionRefusedException if the order does not need attention, or cannot be confirmed
+     * CANCELLED closes the order at once only if nothing more can be learned about the payment: it was voided or refunded and
+     * only the stock is missing, or undoing it was refused and the person has put it right outside the system. The stock is
+     * released once more, held or not. Nobody waits for that answer, because a release cannot be refused.
+     *
+     * @throws InterventionRefusedException if the order does not need attention, cannot be confirmed, or has a payment to refund
+     *                                      or a refund to ask for again
      */
     @Transactional
     public void resolve(UUID orderId, OrderStatus status, String operator, String note) {
@@ -378,11 +409,18 @@ public class OrderSaga {
                 finish(order, OrderStatus.CONFIRMED);
             }
             case CANCELLED -> {
-                if (compensationPending(order)) {
+                if (chargedAndNotRefunded(order)) {
+                    throw new InterventionRefusedException("The order cannot be cancelled: its payment was taken; refund it");
+                }
+                boolean unanswered = !order.paymentUndoFailed();
+                if (order.refundPaymentPending() && unanswered) {
+                    throw new InterventionRefusedException("The order cannot be cancelled: its refund was asked for and never answered; retry it");
+                }
+                if (!compensationPending(order) || order.voidPaymentPending() && unanswered) {
+                    startCancelling(order, joined(order.failureReason(), "Cancelled by an operator"), true, now);
+                } else {
                     commands.releaseStock(order);
                     finish(order, OrderStatus.CANCELLED);
-                } else {
-                    startCancelling(order, joined(order.failureReason(), "Cancelled by an operator"), true, now);
                 }
             }
             default -> throw new IllegalArgumentException("An order cannot be resolved as " + status);
@@ -406,6 +444,11 @@ public class OrderSaga {
         order.setRefundPaymentPending(true);
         startUndoing(order, joined(order.failureReason(), "Refunded by an operator"), true, now);
         saveIntervention(order, before, Intervention.Action.REFUND, operator, note, now);
+    }
+
+    /** For an order that needs attention. If only the stock is still pending, the payment was undone: a taken one by a refund. */
+    private static boolean chargedAndNotRefunded(Order order) {
+        return order.paymentTaken() && (order.voidPaymentPending() || !compensationPending(order));
     }
 
     private static void requireMoneyToRefund(Order order) {
@@ -468,6 +511,7 @@ public class OrderSaga {
     private void startUndoing(Order order, String reason, boolean releaseStock, OffsetDateTime now) {
         order.setFailureReason(limit(reason));
         order.setReleaseStockPending(releaseStock);
+        order.setPaymentUndoFailed(false);
         waitFor(order, OrderStatus.CANCELLING, properties.timeouts().compensation(), now);
         sendPendingCompensations(order);
     }
@@ -496,16 +540,27 @@ public class OrderSaga {
         }
     }
 
+    /** An order that was given up before its authorization was answered does not know its payment yet. */
+    private static void learnPaymentId(Order order, SagaEvent event) {
+        if (order.paymentId() == null) {
+            order.setPaymentId(event.paymentId());
+        }
+    }
+
     private static boolean isTheOrdersPayment(Order order, SagaEvent event) {
-        return event.paymentId().equals(order.paymentId()) && isForTheOrdersAmount(order, event);
+        return order.paymentId() != null && order.paymentId().equals(event.paymentId()) && isForTheOrdersAmount(order, event);
     }
 
     private static boolean isForTheOrdersAmount(Order order, SagaEvent event) {
-        return order.amount().compareTo(event.amount()) == 0 && order.currency().equals(event.currency());
+        return event.amount() != null && order.amount().compareTo(event.amount()) == 0 && order.currency().equals(event.currency());
     }
 
     private static String money(BigDecimal amount, String currency) {
-        return amount.toPlainString() + " " + currency;
+        return amount == null ? "an unknown amount" : amount.toPlainString() + " " + currency;
+    }
+
+    private static String why(SagaEvent event) {
+        return event.reason() == null ? "unknown reason" : event.reason();
     }
 
     /** All compensations confirmed: the order is cancelled. */
@@ -542,7 +597,7 @@ public class OrderSaga {
     private static String pending(Order order) {
         StringBuilder pending = new StringBuilder();
         if (order.voidPaymentPending()) {
-            pending.append("payment void");
+            pending.append(order.paymentTaken() ? "payment void (the money was taken and must be refunded)" : "payment void");
         }
         if (order.refundPaymentPending()) {
             pending.append("payment refund");

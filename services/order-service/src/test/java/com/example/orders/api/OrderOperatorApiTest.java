@@ -139,6 +139,21 @@ class OrderOperatorApiTest {
 
         assertThat(refused.getStatusCode().value()).isEqualTo(409);
         assertThat(JsonPath.<String>read(refused.getBody(), "$.detail")).contains("being undone").contains("payment void");
+    }
+
+    @Test
+    void anOrderWhoseMoneyWasTakenIsRefundedBeforeItIsClosed() {
+        UUID orderId = placed();
+        saga.on(Events.paymentAuthorized(orderId, UUID.randomUUID()));
+        saga.on(Events.stockReservationFailed(orderId, "Insufficient stock"));
+        saga.on(Events.paymentVoidRejected(orderId, "The payment is already SETTLED and cannot be voided"));
+
+        ResponseEntity<String> refused = post(olga, orderId, "resolve", resolution("CANCELLED"));
+
+        assertThat(refused.getStatusCode().value()).isEqualTo(409);
+        assertThat(JsonPath.<String>read(refused.getBody(), "$.detail")).contains("refund it");
+        assertThat(post(olga, orderId, "refund", "{\"note\":\"charged by mistake\"}").getStatusCode().value()).isEqualTo(200);
+        saga.on(Events.paymentRefundRejected(orderId, "SETTLED", "The provider refused"));
         ResponseEntity<String> closed = post(olga, orderId, "resolve", resolution("CANCELLED"));
         assertThat(closed.getStatusCode().value()).isEqualTo(200);
         assertThat(JsonPath.<String>read(closed.getBody(), "$.status")).isEqualTo("CANCELLED");
