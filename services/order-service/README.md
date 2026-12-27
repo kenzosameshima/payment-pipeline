@@ -46,6 +46,7 @@ curl -H "Authorization: Bearer $(scripts/dev-token.sh olga orders:operate)" 'loc
 | `GET /api/v1/orders/export` | `orders:operate` or `reconciliation:read` | Everybody's |
 | `POST /api/v1/orders/{id}/retry` | `orders:operate` | Anybody's |
 | `POST /api/v1/orders/{id}/resolve` | `orders:operate` | Anybody's |
+| `POST /api/v1/orders/{id}/refund` | `orders:operate` | Anybody's |
 | `GET /api/v1/orders/{id}/interventions` | `orders:operate` | Anybody's |
 
 - Without a valid token the answer is `401`; without the scope, or for a route that has no rule, `403`. Both are problem
@@ -66,26 +67,30 @@ AWAITING_PAYMENT --PaymentAuthorized--> AWAITING_STOCK --StockReserved--> AWAITI
      +--timeout-----------------+            +--timeout-----------------+                                   |
                                 v                                        v                                   v
                          CANCELLING (void payment)        CANCELLING (void payment, release stock)   CANCELLING (both)
-                                | PaymentVoided / StockReleased, each clearing its pending flag
+                                | PaymentVoided / PaymentRefunded / StockReleased, each clearing its pending flag
                                 v
                             CANCELLED
 
-unanswered after the retries, a refused void, or a settlement of the wrong payment --> NEEDS_ATTENTION
+CONFIRMED --operator: refund--> CANCELLING (refund payment, release stock)
+
+unanswered after the retries, a refused void or refund, or a settlement or refund of the wrong payment --> NEEDS_ATTENTION
 
 NEEDS_ATTENTION --late answer----------------------------> CONFIRMED or CANCELLED
                 --operator: retry, compensation pending--> CANCELLING
                 --operator: retry, none pending----------> AWAITING_SETTLEMENT
                 --operator: confirm, none pending--------> CONFIRMED
-                --operator: cancel, none pending---------> CANCELLING (both)
-                --operator: cancel, compensation pending-> CANCELLED
+                --operator: refund, money taken----------> CANCELLING (refund payment, release stock)
+                --operator: cancel, payment unknown------> CANCELLING (void payment, release stock)
+                --operator: cancel, payment undone or
+                            undoing it was refused-------> CANCELLED
 ```
 
 | Status | Meaning |
 |--------|---------|
 | `AWAITING_PAYMENT` / `AWAITING_STOCK` / `AWAITING_SETTLEMENT` | Waiting for that step's answer; a deadline is running |
-| `CANCELLING` | A step failed or timed out and the earlier ones are being undone |
-| `CONFIRMED` | Paid and stocked |
-| `CANCELLED` | Undone after a failure; `failureReason` says why |
+| `CANCELLING` | A step failed or timed out, or the order is being refunded, and what was done is being undone |
+| `CONFIRMED` | Paid and stocked; an operator can still refund it |
+| `CANCELLED` | Undone after a failure, or refunded; `failureReason` says why |
 | `REJECTED` | The payment was declined; nothing to undo; `failureReason` is the decline reason |
 | `NEEDS_ATTENTION` | Automation has given up; `failureReason` says what a person must do |
 
@@ -96,41 +101,64 @@ NEEDS_ATTENTION --late answer----------------------------> CONFIRMED or CANCELLE
 - **A participant never answers.** After its timeout (`saga.timeouts.*`, 30 s by default) an unanswered
   authorization or reservation is cancelled, with the undoing steps for whatever might have happened. An
   unanswered undoing step is sent again, up to `saga.max-retries` times, then the order needs a person.
-- **Settlement is never undone.** It is the point of no return: money moves. If it is not answered, it is asked
+- **Settlement is never undone by the saga.** It is the point of no return: money moves. If it is not answered, it is asked
   again, and after the retries the order goes to `NEEDS_ATTENTION`, because the settlement may have happened and
   the answer been lost. A confirmation that arrives late still resolves the order to `CONFIRMED`; late
   confirmations of an undoing step resolve a stuck cancellation the same way.
 - **A payment that cannot be voided** (it is already settled) sends the order to `NEEDS_ATTENTION`: only a refund
-  can fix that.
+  can fix that, and an operator has to ask for it. The order remembers that the money was taken, also when it hears so from a
+  settlement that arrives too late.
+- **A refund that is not confirmed.** It is sent again like the other undoing steps. If the provider refuses it, or the
+  retries run out, the order goes to `NEEDS_ATTENTION`.
 - **A payment that is not the order's.** An authorization for another amount or currency is voided. A settlement of
-  another payment or amount sends the order to `NEEDS_ATTENTION`, because money has moved.
+  another payment or amount sends the order to `NEEDS_ATTENTION`, because money has moved. So does a refund of another one.
 - **Late or repeated answers.** An answer that does not fit the order's state (a reservation confirmed after the
   order was cancelled) is ignored; the release sent after it undoes the reservation. A redelivered event does
   nothing.
 
 ### What an operator can do
 
-For an order in `NEEDS_ATTENTION`, and only then (`409` otherwise). Both need a note of at most 500 characters.
+Retry and resolve are for an order in `NEEDS_ATTENTION`, refund also for a `CONFIRMED` one. Anything the order's state does not
+allow is refused with `409` and says why. All three need a note of at most 500 characters.
 
 ```bash
 TOKEN=$(scripts/dev-token.sh olga orders:operate)
 curl -X POST localhost:8083/api/v1/orders/7b1c6e2a-.../retry -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' -d '{"note":"the payment provider is back"}'
+curl -X POST localhost:8083/api/v1/orders/7b1c6e2a-.../refund -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"note":"the customer sent it back"}'
 curl -X POST localhost:8083/api/v1/orders/7b1c6e2a-.../resolve -H "Authorization: Bearer $TOKEN" \
-  -H 'Content-Type: application/json' -d '{"status":"CANCELLED","note":"refunded at the provider, ticket 4711"}'
+  -H 'Content-Type: application/json' -d '{"status":"CANCELLED","note":"paid back by bank transfer, ticket 4711"}'
 ```
 
-- **Retry first.** It asks again for what was left unanswered: the pending undoing steps, or else the settlement. The
-  attempts start again, so the order finishes on an answer or comes back to `NEEDS_ATTENTION`. Asking twice is safe: a
-  payment that was settled is not settled again, the answer is repeated.
+| What `failureReason` says | What to do |
+|---------------------------|------------|
+| The settlement was not confirmed | Retry. Or cancel: the payment is voided, and if that finds it taken, refund it |
+| Still pending: payment void | Retry. Cancelling does the same and records that the order is given up |
+| The payment could not be voided and must be refunded; or another payment or amount was settled | Refund |
+| The payment could not be voided (and nothing about a refund) | Release the hold at the provider, then cancel |
+| Still pending: payment refund | Retry. The order cannot be closed until the refund is answered |
+| The payment could not be refunded and must be voided | Retry or cancel: the settlement may still be on its way, and the void finds out |
+| The payment could not be refunded; or another payment or amount was refunded | Pay the customer back outside the system, then cancel with a note that says how |
+| Still pending: stock release, and nothing else | Retry, or cancel to stop waiting |
+
+The reason grows with what happens to the order, so the last part of it is the one that counts.
+
+- **Retry** asks again for what was left unanswered: the pending undoing steps, or else the settlement. The attempts start
+  again, so the order finishes on an answer or comes back to `NEEDS_ATTENTION`. Asking twice is safe: a payment that was settled
+  or refunded is not settled or refunded again, the answer is repeated. It is refused if the money is known to be taken and a
+  void is pending, because only a refund helps then.
+- **Refund** gives the money back and releases the stock, for a `CONFIRMED` order or for one whose money is known to have been
+  taken. The answer says `CANCELLING`, and the order is `CANCELLED` once both are confirmed. An order is refunded once: a second
+  request is refused.
 - **Resolve as `CONFIRMED`** closes the order, so check at the provider that the payment was taken. It is refused while an
-  undoing step is pending, because the stock or the payment may already be gone.
-- **Resolve as `CANCELLED`, nothing being undone yet** (the settlement was never confirmed): the payment is voided and the
-  stock released first, so the answer says `CANCELLING`, and the order is `CANCELLED` once both are confirmed. If the money
-  was taken, the void is refused and the order comes back to `NEEDS_ATTENTION`, to be refunded.
-- **Resolve as `CANCELLED`, an undoing step pending** (the void was refused, or never answered): closes the order at once and
-  releases the stock. It does **not** void or refund the payment, so do that at the provider first. If the void was only never
-  answered, retry instead: the payment may still be taken. The reconciliation checks the payments of orders closed this way.
+  undoing step is pending, a refund included, because the stock or the payment may already be gone.
+- **Resolve as `CANCELLED`** never leaves a possible charge unnoticed. If nobody knows whether the money was taken, the payment is
+  voided and the stock released first, so the answer says `CANCELLING`. If it was taken, or its refund was never answered, it is
+  refused. It closes the order at once, and releases the stock again, only if the payment was voided or refunded, or if undoing it
+  was refused and you have settled it outside the system.
+- **Orders from before refunds existed** do not know whether their money was taken. If one says that it must be refunded, retry it
+  first: the void is refused again, and then it can be refunded.
 - **A closed order stays closed.** Later answers no longer change it.
 - **Everything is recorded**, in the transaction that does it: `GET /api/v1/orders/{id}/interventions` lists who did what,
   when and why, oldest first.
@@ -159,12 +187,13 @@ be missed, and pages are read at different moments. Ids are ordered as text, whi
 
 Commands, on `payment.commands` and `inventory.commands`, keyed by `orderId` (see the
 [payment](../payment-service/README.md#commands) and [inventory](../inventory-service/README.md#commands)
-READMEs for their contracts): `AuthorizePayment`, `SettlePayment`, `VoidPayment`, `ReserveStock`, `ReleaseStock`.
+READMEs for their contracts): `AuthorizePayment`, `SettlePayment`, `VoidPayment`, `RefundPayment`, `ReserveStock`,
+`ReleaseStock`.
 Every retry is a new command with a new id.
 
 Events consumed, from `payment.events` and `inventory.events`: `PaymentAuthorized`, `PaymentDeclined`,
-`PaymentSettled`, `PaymentSettlementRejected`, `PaymentVoided`, `PaymentVoidRejected`, `StockReserved`,
-`StockReservationFailed`, `StockReleased`. The order is the event's `orderId`, never the
+`PaymentSettled`, `PaymentSettlementRejected`, `PaymentVoided`, `PaymentVoidRejected`, `PaymentRefunded`,
+`PaymentRefundRejected`, `StockReserved`, `StockReservationFailed`, `StockReleased`. The order is the event's `orderId`, never the
 payment's merchant reference, which is free text. Anything else on those topics is skipped, including payments made over the payment
 service's HTTP API for no order. A message that cannot be read goes to `<topic>.DLT`, whose headers say which
 consumer group sent it.
@@ -204,9 +233,11 @@ docker compose up --build        # the whole stack; the order service is on :808
 | `SagaEventParserTest` | Which messages are the saga's, which are skipped (not an order's, an unknown type), which are malformed |
 | `OrderSagaTest` | Real PostgreSQL: the happy path and every failure path, redelivery, stale and unknown-order events, 20 concurrent deliveries, **two contradictory answers racing (exactly one wins)**, and a failure while sending a command leaving the order where it was |
 | `OrderSagaTimeoutTest` | Every wait running out: cancel or retry, only unconfirmed steps resent, the settlement retried and never undone, `NEEDS_ATTENTION`, late confirmations healing the order, finished orders never timed out, **4 simultaneous scans handle 30 overdue orders once each** |
-| `OrderInterventionTest` | Real PostgreSQL: retrying a settlement and pending compensations, a retry unanswered again, confirming and cancelling by hand, **a cancelled order that turns out to be paid**, **no confirming an order that is being undone**, late answers after it, two operators or an operator and an answer at once, the record |
-| `OrderOperatorApiTest` | Real PostgreSQL over HTTP: retry, resolve, interventions and export, with their scopes, validation, refusals and paging |
+| `OrderInterventionTest` | Real PostgreSQL: retrying a settlement and pending compensations, a retry unanswered again, confirming by hand, **cancelling by hand for every way the payment can stand**, **no confirming an order that is being undone**, late answers after it, two operators or an operator and an answer at once, the record |
+| `OrderRefundTest` | Real PostgreSQL: refunding a confirmed order and one whose void came too late, who is refused and why, a refund that is refused, unanswered, retried, answered late or for another payment, **two operators refunding at once send one refund** |
+| `OrderOperatorApiTest` | Real PostgreSQL over HTTP: retry, resolve, refund, interventions and export, with their scopes, validation, refusals and paging |
 | `OrderApiTest` | Real PostgreSQL over HTTP: 202 and the saga's first command, a replay identical to the original while the order has not moved (the saga is off in this suite), 30 concurrent requests with one key, reuse of a key, validation, reading and listing, metrics |
 | `OrderAccessTest` | Real PostgreSQL over HTTP: tokens that are missing or cannot be trusted, each operation's scope, a route without a rule, **somebody else's order answering exactly like an unknown one**, one key used by two callers, orders without an owner, no start without a key |
 | `OrderOwnerMigrationTest` | Real PostgreSQL: the migration keeps older orders and gives them to nobody, and makes keys unique per owner |
-| `OrderSagaKafkaTest` | Real PostgreSQL and Redpanda, with the payment and inventory services played by a scripted simulator: confirmed, declined, short stock, rejected settlement, participants that never answer, a cancellation retried until confirmed, an unconfirmed settlement healed by a late answer, every event delivered twice, non-order and malformed events |
+| `OrderPaymentKnowledgeMigrationTest` | Real PostgreSQL: the migration keeps what is pending, claims nothing about the money of older orders, and allows a void or a refund, never both |
+| `OrderSagaKafkaTest` | Real PostgreSQL and Redpanda, with the payment and inventory services played by a scripted simulator: confirmed, refunded, declined, short stock, rejected settlement, participants that never answer, a cancellation retried until confirmed, an unconfirmed settlement healed by a late answer, every event delivered twice, non-order and malformed events |
