@@ -183,6 +183,14 @@ public class OrderRepository {
                 .list();
     }
 
+    /** Orders by id, strictly after the given one, or from the first if it is null. The primary key serves it, however far in the page is. */
+    public List<Order> findAfter(UUID after, int limit) {
+        JdbcClient.StatementSpec page = after == null
+                ? jdbc.sql("SELECT " + COLUMNS + " FROM orders ORDER BY id LIMIT :limit")
+                : jdbc.sql("SELECT " + COLUMNS + " FROM orders WHERE id > :after ORDER BY id LIMIT :limit").param("after", after);
+        return page.param("limit", limit).query(OrderRepository::map).list();
+    }
+
     private static Order map(ResultSet rs, int row) throws SQLException {
         return new Order(
                 rs.getObject("id", UUID.class),

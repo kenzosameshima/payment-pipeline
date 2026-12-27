@@ -14,6 +14,11 @@ class AccessConfig {
         return new AccessRules()
                 .allow(HttpMethod.POST, "/api/v1/orders", "orders:write")
                 .allow(HttpMethod.GET, "/api/v1/orders", "orders:operate")
-                .allow(HttpMethod.GET, "/api/v1/orders/{id}", "orders:read", "orders:operate");
+                // The first rule that matches decides, and /{id} would match this one too.
+                .allow(HttpMethod.GET, "/api/v1/orders/export", "orders:operate")
+                .allow(HttpMethod.GET, "/api/v1/orders/{id}", "orders:read", "orders:operate")
+                .allow(HttpMethod.POST, "/api/v1/orders/{id}/retry", "orders:operate")
+                .allow(HttpMethod.POST, "/api/v1/orders/{id}/resolve", "orders:operate")
+                .allow(HttpMethod.GET, "/api/v1/orders/{id}/interventions", "orders:operate");
     }
 }

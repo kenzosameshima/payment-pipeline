@@ -1,6 +1,7 @@
 package com.example.orders.api;
 
 import com.example.orders.order.IdempotencyKeyReusedException;
+import com.example.orders.order.InterventionRefusedException;
 import com.example.orders.order.InvalidOrderException;
 import com.example.orders.order.OrderNotFoundException;
 import org.springframework.http.HttpStatus;
@@ -24,6 +25,11 @@ class ApiExceptionHandler {
 
     @ExceptionHandler(IdempotencyKeyReusedException.class)
     ProblemDetail keyReused(IdempotencyKeyReusedException ex) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, ex.getMessage());
+    }
+
+    @ExceptionHandler(InterventionRefusedException.class)
+    ProblemDetail interventionRefused(InterventionRefusedException ex) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, ex.getMessage());
     }
 

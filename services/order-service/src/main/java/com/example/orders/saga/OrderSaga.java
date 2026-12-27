@@ -2,7 +2,11 @@ package com.example.orders.saga;
 
 import com.example.messaging.MessagingTime;
 import com.example.messaging.consumer.ProcessedMessages;
+import com.example.orders.order.Intervention;
+import com.example.orders.order.InterventionRefusedException;
+import com.example.orders.order.InterventionRepository;
 import com.example.orders.order.Order;
+import com.example.orders.order.OrderNotFoundException;
 import com.example.orders.order.OrderRepository;
 import com.example.orders.order.OrderStatus;
 import org.slf4j.Logger;
@@ -14,6 +18,7 @@ import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.UUID;
 
 /**
  * The order saga: payment is authorized, stock is reserved, the payment is settled. When a step fails or never
@@ -37,6 +42,9 @@ import java.util.List;
  * never undone, only retried, and if it still is not confirmed after the retries the order goes to
  * NEEDS_ATTENTION instead of being compensated blindly; the settlement may have happened and the answer been lost.
  * A late PaymentSettled still resolves such an order to CONFIRMED.
+ *
+ * <b>Operators.</b> An order in NEEDS_ATTENTION can be retried (back to CANCELLING if a compensation is pending, else to
+ * AWAITING_SETTLEMENT), confirmed by hand, or cancelled, which undoes it first unless that was tried already. Each intervention is recorded.
  *
  * <b>The right payment.</b> An authorization for another amount or currency than the order's is voided, and a
  * settlement of another payment or amount goes to NEEDS_ATTENTION: neither ever confirms the order.
@@ -63,17 +71,20 @@ public class OrderSaga {
     private static final int MAX_REASON_LENGTH = 500;
 
     private final OrderRepository orders;
+    private final InterventionRepository interventions;
     private final ProcessedMessages processedMessages;
     private final SagaCommands commands;
     private final SagaProperties properties;
     private final SagaMetrics metrics;
 
     public OrderSaga(OrderRepository orders,
+                     InterventionRepository interventions,
                      ProcessedMessages processedMessages,
                      SagaCommands commands,
                      SagaProperties properties,
                      SagaMetrics metrics) {
         this.orders = orders;
+        this.interventions = interventions;
         this.processedMessages = processedMessages;
         this.commands = commands;
         this.properties = properties;
@@ -161,7 +172,7 @@ public class OrderSaga {
         // The saga gave up waiting for a settlement it could not confirm, and the confirmation turned up late. That is
         // only the case when nothing is being undone: if compensation is pending, the order is being cancelled.
         boolean lateConfirmation = order.status() == OrderStatus.NEEDS_ATTENTION
-                && !order.voidPaymentPending() && !order.releaseStockPending();
+                && !compensationPending(order);
         if (!waiting && !lateConfirmation) {
             return false;
         }
@@ -266,6 +277,88 @@ public class OrderSaga {
         }
     }
 
+    // ---- operators -------------------------------------------------------------------------------------------
+
+    /**
+     * Asks again for what was left unanswered: the pending compensations, or else the settlement. The participants are
+     * idempotent by state, so asking for something that did happen only repeats its answer. From here the order goes on
+     * like any other: an answer finishes it, and the timeouts bring it back to NEEDS_ATTENTION if there is none.
+     *
+     * @throws InterventionRefusedException if the order does not need attention
+     */
+    @Transactional
+    public void retry(UUID orderId, String operator, String note) {
+        OffsetDateTime now = MessagingTime.now();
+        Order order = lockForIntervention(orderId);
+        if (compensationPending(order)) {
+            waitFor(order, OrderStatus.CANCELLING, properties.timeouts().compensation(), now);
+            sendPendingCompensations(order);
+        } else {
+            waitFor(order, OrderStatus.AWAITING_SETTLEMENT, properties.timeouts().settlement(), now);
+            commands.settlePayment(order);
+        }
+        saveIntervention(order, Intervention.Action.RETRY, operator, note, now);
+    }
+
+    /**
+     * Ends the order as CONFIRMED or CANCELLED because a person has decided so. A closed order ignores every later answer.
+     *
+     * CONFIRMED is refused while a compensation is pending. An order needs attention with none pending only if its undoing
+     * never began (once all are confirmed it is CANCELLED), so its stock is still held and its payment was not voided.
+     *
+     * CANCELLED with nothing pending undoes the order first, like any other cancellation: the settlement may have happened
+     * or still happen, and only the answer to the void tells. If the money was taken the void is refused, and the order
+     * needs attention again, for a refund.
+     *
+     * CANCELLED with a compensation pending closes the order at once: undoing it was tried, and the person says the payment
+     * has been put right, for example refunded. The stock is released once more, held or not. Nobody waits for that
+     * answer, because a release cannot be refused.
+     *
+     * @throws InterventionRefusedException if the order does not need attention, or cannot be confirmed
+     */
+    @Transactional
+    public void resolve(UUID orderId, OrderStatus status, String operator, String note) {
+        OffsetDateTime now = MessagingTime.now();
+        Order order = lockForIntervention(orderId);
+        switch (status) {
+            case CONFIRMED -> {
+                if (compensationPending(order)) {
+                    throw new InterventionRefusedException("The order cannot be confirmed: it is being undone and its stock or payment may be gone. Still pending: "
+                            + pending(order));
+                }
+                order.setFailureReason(null);
+                finish(order, OrderStatus.CONFIRMED);
+            }
+            case CANCELLED -> {
+                if (compensationPending(order)) {
+                    commands.releaseStock(order);
+                    finish(order, OrderStatus.CANCELLED);
+                } else {
+                    startCancelling(order, order.failureReason() + "; Cancelled by an operator", true, true, now);
+                }
+            }
+            default -> throw new IllegalArgumentException("An order cannot be resolved as " + status);
+        }
+        saveIntervention(order, Intervention.Action.RESOLVE, operator, note, now);
+    }
+
+    /** The lock is what makes two operators, or an operator and a late event, take turns: the second sees what the first did. */
+    private Order lockForIntervention(UUID orderId) {
+        Order order = orders.lockById(orderId).orElseThrow(() -> new OrderNotFoundException(orderId));
+        if (order.status() != OrderStatus.NEEDS_ATTENTION) {
+            throw new InterventionRefusedException("The order is " + order.status() + "; only an order in NEEDS_ATTENTION can be retried or resolved");
+        }
+        return order;
+    }
+
+    /** The record commits with the change, so neither exists without the other. */
+    private void saveIntervention(Order order, Intervention.Action action, String operator, String note, OffsetDateTime now) {
+        order.setUpdatedAt(now);
+        orders.update(order);
+        interventions.add(order.id(), new Intervention(action, operator, note, OrderStatus.NEEDS_ATTENTION, order.status(), now));
+        log.info("Order {} is {} after {} by an operator", order.id(), order.status(), action);
+    }
+
     // ---- helpers ---------------------------------------------------------------------------------------------
 
     private void waitFor(Order order, OrderStatus status, Duration timeout, OffsetDateTime now) {
@@ -281,6 +374,10 @@ public class OrderSaga {
         order.setReleaseStockPending(releaseStock);
         waitFor(order, OrderStatus.CANCELLING, properties.timeouts().compensation(), now);
         sendPendingCompensations(order);
+    }
+
+    private static boolean compensationPending(Order order) {
+        return order.voidPaymentPending() || order.releaseStockPending();
     }
 
     private void sendPendingCompensations(Order order) {
@@ -302,7 +399,7 @@ public class OrderSaga {
 
     /** All compensations confirmed: the order is cancelled. */
     private void resolveIfDone(Order order) {
-        if (!order.voidPaymentPending() && !order.releaseStockPending()) {
+        if (!compensationPending(order)) {
             finish(order, OrderStatus.CANCELLED);
         }
     }
@@ -316,7 +413,9 @@ public class OrderSaga {
 
     private void needsAttention(Order order, String reason) {
         String earlier = order.failureReason();
-        order.setFailureReason(limit(earlier == null ? reason : earlier + "; " + reason));
+        // After an operator's retry the same thing can go wrong again; saying it once is enough.
+        boolean known = earlier != null && earlier.contains(reason);
+        order.setFailureReason(known ? earlier : limit(earlier == null ? reason : earlier + "; " + reason));
         order.setStatus(OrderStatus.NEEDS_ATTENTION);
         order.setDeadlineAt(null);
         metrics.transitioned(OrderStatus.NEEDS_ATTENTION);
