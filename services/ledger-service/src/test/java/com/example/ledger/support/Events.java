@@ -5,13 +5,13 @@ import com.example.ledger.event.PaymentEvent;
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
-import java.util.Random;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /** Builds payment events in the shape the payment service publishes. */
 public final class Events {
 
-    private static final Random RANDOM = new Random();
+    private static final AtomicInteger CURRENCIES = new AtomicInteger();
 
     private Events() {
     }
@@ -40,11 +40,13 @@ public final class Events {
         return event(eventId, PaymentEvent.PAYMENT_REFUNDED, paymentId, amount, currency);
     }
 
-    /** A random currency code, so tests sharing a database never touch the same balance row. */
-    public static String randomCurrency() {
+    /** A currency code no other test in this run has been given, so tests sharing a database never touch the same balance row. */
+    public static String unusedCurrency() {
+        int number = CURRENCIES.getAndIncrement();
         char[] code = new char[3];
-        for (int i = 0; i < code.length; i++) {
-            code[i] = (char) ('A' + RANDOM.nextInt(26));
+        for (int i = code.length - 1; i >= 0; i--) {
+            code[i] = (char) ('A' + number % 26);
+            number /= 26;
         }
         return new String(code);
     }

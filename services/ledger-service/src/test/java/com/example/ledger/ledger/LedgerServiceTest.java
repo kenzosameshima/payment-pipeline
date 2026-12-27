@@ -62,7 +62,7 @@ class LedgerServiceTest {
 
     @Test
     void appliesASettlementToTheBalance() {
-        String currency = Events.randomCurrency();
+        String currency = Events.unusedCurrency();
         PaymentEvent event = Events.settled(UUID.randomUUID(), UUID.randomUUID(), "125.5000", currency);
 
         assertThat(ledger.handle(event)).isEqualTo(Outcome.APPLIED);
@@ -73,7 +73,7 @@ class LedgerServiceTest {
 
     @Test
     void ignoresEventsThatAreNotSettlements() {
-        String currency = Events.randomCurrency();
+        String currency = Events.unusedCurrency();
         UUID eventId = UUID.randomUUID();
         PaymentEvent created = Events.event(eventId, "PaymentCreated", UUID.randomUUID(), "50", currency);
 
@@ -85,7 +85,7 @@ class LedgerServiceTest {
 
     @Test
     void countsADuplicateEventOnce() {
-        String currency = Events.randomCurrency();
+        String currency = Events.unusedCurrency();
         PaymentEvent event = Events.settled(UUID.randomUUID(), UUID.randomUUID(), "40", currency);
 
         Outcome first = ledger.handle(event);
@@ -100,7 +100,7 @@ class LedgerServiceTest {
 
     @Test
     void sumsDifferentPaymentsInTheSameCurrency() {
-        String currency = Events.randomCurrency();
+        String currency = Events.unusedCurrency();
 
         ledger.handle(Events.settled(UUID.randomUUID(), UUID.randomUUID(), "10.25", currency));
         ledger.handle(Events.settled(UUID.randomUUID(), UUID.randomUUID(), "20.50", currency));
@@ -112,7 +112,7 @@ class LedgerServiceTest {
 
     @Test
     void addsUpTheLargestPaymentsThereCanBe() {
-        String currency = Events.randomCurrency();
+        String currency = Events.unusedCurrency();
 
         ledger.handle(Events.settled(UUID.randomUUID(), UUID.randomUUID(), "999999999999999.9999", currency));
         ledger.handle(Events.settled(UUID.randomUUID(), UUID.randomUUID(), "999999999999999.9999", currency));
@@ -122,7 +122,7 @@ class LedgerServiceTest {
 
     @Test
     void appliesAnEventOnceWhenManyConsumersReceiveItAtTheSameTime() throws Exception {
-        String currency = Events.randomCurrency();
+        String currency = Events.unusedCurrency();
         PaymentEvent event = Events.settled(UUID.randomUUID(), UUID.randomUUID(), "75", currency);
 
         List<Outcome> outcomes = inParallel(20, i -> ledger.handle(event));
@@ -135,7 +135,7 @@ class LedgerServiceTest {
 
     @Test
     void addsUpConcurrentSettlementsWithoutLosingAnUpdate() throws Exception {
-        String currency = Events.randomCurrency();
+        String currency = Events.unusedCurrency();
 
         List<Outcome> outcomes = inParallel(30, i ->
                 ledger.handle(Events.settled(UUID.randomUUID(), UUID.randomUUID(), "2", currency)));
@@ -147,7 +147,7 @@ class LedgerServiceTest {
 
     @Test
     void doesNotCountASecondSettlementEventForTheSamePayment() {
-        String currency = Events.randomCurrency();
+        String currency = Events.unusedCurrency();
         UUID paymentId = UUID.randomUUID();
 
         Outcome first = ledger.handle(Events.settled(UUID.randomUUID(), paymentId, "100", currency));
@@ -161,7 +161,7 @@ class LedgerServiceTest {
 
     @Test
     void aRefundTakesTheSettledAmountBackAndKeepsTheSettlement() {
-        String currency = Events.randomCurrency();
+        String currency = Events.unusedCurrency();
         UUID paymentId = UUID.randomUUID();
         ledger.handle(Events.settled(UUID.randomUUID(), paymentId, "125.5000", currency));
         ledger.handle(Events.settled(UUID.randomUUID(), UUID.randomUUID(), "10", currency));
@@ -175,7 +175,7 @@ class LedgerServiceTest {
 
     @Test
     void countsARefundOnceHoweverOftenItArrives() throws Exception {
-        String currency = Events.randomCurrency();
+        String currency = Events.unusedCurrency();
         UUID paymentId = UUID.randomUUID();
         ledger.handle(Events.settled(UUID.randomUUID(), paymentId, "75", currency));
         PaymentEvent refund = Events.refunded(UUID.randomUUID(), paymentId, "75", currency);
@@ -193,7 +193,7 @@ class LedgerServiceTest {
     /** Not lost and not guessed at: the settlement was dead-lettered, and is counted when it is published again. */
     @Test
     void aRefundWhoseSettlementIsMissingIsStillRecorded() {
-        String currency = Events.randomCurrency();
+        String currency = Events.unusedCurrency();
         UUID paymentId = UUID.randomUUID();
 
         assertThat(ledger.handle(Events.refunded(UUID.randomUUID(), paymentId, "8", currency))).isEqualTo(Outcome.APPLIED);

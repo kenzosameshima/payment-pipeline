@@ -75,7 +75,7 @@ class LedgerConsumerKafkaTest {
 
     @Test
     void appliesASettlementPublishedToKafka() throws Exception {
-        String currency = Events.randomCurrency();
+        String currency = Events.unusedCurrency();
         UUID paymentId = UUID.randomUUID();
 
         send(paymentId.toString(), Events.settledJson(UUID.randomUUID(), paymentId, "125.5000", currency));
@@ -85,7 +85,7 @@ class LedgerConsumerKafkaTest {
 
     @Test
     void countsADuplicateDeliveryOnce() throws Exception {
-        String currency = Events.randomCurrency();
+        String currency = Events.unusedCurrency();
         UUID paymentId = UUID.randomUUID();
         String message = Events.settledJson(UUID.randomUUID(), paymentId, "80", currency);
         double duplicatesBefore = outcome("duplicate");
@@ -113,7 +113,7 @@ class LedgerConsumerKafkaTest {
     void aMalformedMessageGoesStraightToTheDeadLetterTopicWithoutRetries() throws Exception {
         String key = "malformed-" + UUID.randomUUID();
         String body = "this is not json " + key;
-        String currency = Events.randomCurrency();
+        String currency = Events.unusedCurrency();
         UUID laterPayment = UUID.randomUUID();
 
         send(key, body);
@@ -135,7 +135,7 @@ class LedgerConsumerKafkaTest {
 
     @Test
     void aTransientFailureIsRetriedAndThenAppliedOnce() throws Exception {
-        String currency = Events.randomCurrency();
+        String currency = Events.unusedCurrency();
         UUID paymentId = UUID.randomUUID();
         double failuresBefore = failedAttempts();
         double deadLetteredBefore = deadLettered();
@@ -154,7 +154,7 @@ class LedgerConsumerKafkaTest {
 
     @Test
     void aPersistentFailureIsDeadLetteredAfterTheRetriesAndLaterEventsStillFlow() throws Exception {
-        String currency = Events.randomCurrency();
+        String currency = Events.unusedCurrency();
         UUID poisoned = UUID.randomUUID();
         UUID healthy = UUID.randomUUID();
         double failuresBefore = failedAttempts();
