@@ -575,6 +575,9 @@ public class OrderSaga {
         order.setDeadlineAt(null);
         order.setAttempts(0);
         metrics.transitioned(status);
+        if (status == OrderStatus.CONFIRMED) {
+            metrics.confirmed(Duration.between(order.createdAt(), MessagingTime.now()));
+        }
     }
 
     private void needsAttention(Order order, String reason) {

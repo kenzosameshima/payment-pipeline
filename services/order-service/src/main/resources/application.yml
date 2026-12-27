@@ -103,3 +103,6 @@ management:
   metrics:
     tags:
       application: order-service
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true

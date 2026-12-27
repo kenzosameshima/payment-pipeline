@@ -205,8 +205,11 @@ consumer group sent it.
 | `orders_by_status{status}` | Orders now in each status. **Alert on `NEEDS_ATTENTION` > 0.** Orders piling up in an `AWAITING_*` status mean a participant is slow or down |
 | `orders_placed_total` | Orders accepted |
 | `orders_saga_transitions_total{to}` | Transitions, counted after commit |
+| `orders_confirmation_seconds` | Histogram of the time from placing an order to its confirmation |
 | `orders_saga_timeouts_total{status}` | Waits that ran past their deadline |
 | `orders_saga_events_total{outcome}` | `applied`, `duplicate`, `ignored_stale`, `ignored_unknown_order`, `not_for_saga` |
+
+A dashboard and alerts for all services are in [Operating the pipeline](../../docs/operations.md).
 
 From the library: `outbox_oldest_pending_age_seconds` (alert on this one) and `messaging_consumer_*`.
 

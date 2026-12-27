@@ -55,7 +55,10 @@ the caller that made it, and so does an idempotency key. See [ADR 0004](docs/adr
 | `tests/system` | Runs the real services together, kills services, the broker and a database, and checks that every service still tells the same story |
 | `contracts` | One example of every Kafka message, which producers and consumers are both tested against |
 | `docs/adr` | Architecture decision records |
+| `docs/operations.md` | How to watch the stack, find one order, and act on each alert |
+| `observability` | Alert rules with their tests, and the Grafana dashboard |
 | `scripts/dev-token.sh` | Mints tokens for the local stack, with a key pair it makes on first use |
+| `docker-compose.observability.yml` | Adds Prometheus, Grafana and Jaeger to the local stack |
 | `docker-compose.yml` | The local stack: the four services, the payment provider simulator, their four PostgreSQL databases, Redpanda and Redpanda Console |
 
 ## Running locally
@@ -104,6 +107,9 @@ curl -X POST localhost:8083/api/v1/orders/<id>/refund -H "Authorization: Bearer 
   -H 'Content-Type: application/json' -d '{"note":"the customer sent it back"}'   # CANCELLING ... CANCELLED
 curl -H "Authorization: Bearer $OLGA" localhost:8083/actuator/prometheus       # metrics need a token too
 ```
+
+To see what happens inside, start the stack with metrics, alerts, traces and a dashboard as described in
+[Operating the pipeline](docs/operations.md).
 
 Each service has its own README: [order](services/order-service/README.md),
 [payment](services/payment-service/README.md), [inventory](services/inventory-service/README.md),
