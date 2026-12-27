@@ -26,6 +26,10 @@ public class Payment {
     @Column(name = "order_id", unique = true, updatable = false)
     private UUID orderId;
 
+    /** The subject of the token it was created with; null for an order's payment, and for those made before there were owners. */
+    @Column(length = 255)
+    private String owner;
+
     @Column(nullable = false, precision = 19, scale = 4)
     private BigDecimal amount;
 
@@ -80,6 +84,14 @@ public class Payment {
 
     public void setOrderId(UUID orderId) {
         this.orderId = orderId;
+    }
+
+    public String getOwner() {
+        return owner;
+    }
+
+    public void setOwner(String owner) {
+        this.owner = owner;
     }
 
     public BigDecimal getAmount() {

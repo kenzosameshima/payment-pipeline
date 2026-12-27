@@ -28,6 +28,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
+import static com.example.httpsecurity.test.TestTokens.as;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -42,7 +43,7 @@ class PaymentConcurrencyTest {
 
     private static final int PARALLEL_REQUESTS = 50;
 
-    @Autowired
+    /** Sends every request with a token that may do everything; who may do what is in PaymentAccessTest. */
     private TestRestTemplate http;
 
     @Autowired
@@ -50,6 +51,11 @@ class PaymentConcurrencyTest {
 
     @Autowired
     private MeterRegistry meters;
+
+    @Autowired
+    void callAsSomebodyWhoMayDoEverything(TestRestTemplate anonymous) {
+        http = as(anonymous, "olga", "payments:write", "payments:operate", "metrics:read");
+    }
 
     @Test
     void parallelCreateWithSameKeyExecutesOnceAndReplaysTheResult() throws Exception {

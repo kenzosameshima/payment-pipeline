@@ -18,6 +18,7 @@ import org.springframework.mock.web.MockHttpServletRequest;
 
 import java.util.UUID;
 
+import static com.example.httpsecurity.test.TestTokens.as;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -28,8 +29,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 @Import(PostgresTestConfig.class)
 class ApiErrorHandlingTest {
 
-    @Autowired
+    /** Sends every request with a token that may do everything; who may do what is in PaymentAccessTest. */
     private TestRestTemplate http;
+
+    @Autowired
+    void callAsSomebodyWhoMayDoEverything(TestRestTemplate anonymous) {
+        http = as(anonymous, "olga", "payments:write", "payments:operate", "metrics:read");
+    }
 
     @Test
     void answersBadRequestForABodyThatIsNotJson() {
@@ -45,12 +51,13 @@ class ApiErrorHandlingTest {
         assertThat(response.getStatusCode().value()).isEqualTo(400);
     }
 
+    /** Access rules are per method, so a method without one is refused before anybody asks whether it exists. */
     @Test
-    void answersMethodNotAllowedForAVerbTheEndpointDoesNotHave() {
+    void answersForbiddenForAVerbTheEndpointDoesNotHave() {
         ResponseEntity<String> response = http.exchange(
                 "/api/v1/payments/" + UUID.randomUUID() + "/settle", HttpMethod.GET, null, String.class);
 
-        assertThat(response.getStatusCode().value()).isEqualTo(405);
+        assertThat(response.getStatusCode().value()).isEqualTo(403);
     }
 
     @Test

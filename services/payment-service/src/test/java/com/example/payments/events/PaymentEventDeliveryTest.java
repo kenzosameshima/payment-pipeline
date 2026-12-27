@@ -1,5 +1,6 @@
 package com.example.payments.events;
 
+import com.example.httpsecurity.Caller;
 import com.example.payments.api.dto.AuthorizePaymentRequest;
 import com.example.payments.api.dto.CreatePaymentRequest;
 import com.example.payments.api.dto.PaymentResponse;
@@ -27,6 +28,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -39,6 +41,8 @@ import static org.awaitility.Awaitility.await;
 @SpringBootTest(properties = "outbox.relay.poll-interval=100ms")
 @Import({PostgresTestConfig.class, RedpandaTestConfig.class})
 class PaymentEventDeliveryTest {
+
+    private static final Caller OLGA = new Caller("olga", Set.of("payments:write", "payments:operate"));
 
     @Autowired
     private PaymentService paymentService;
@@ -94,15 +98,15 @@ class PaymentEventDeliveryTest {
         create.setMerchantReference("ORDER-" + UUID.randomUUID());
         create.setAmount(new BigDecimal("42.5"));
         create.setCurrency("EUR");
-        PaymentResponse created = paymentService.createPayment(create, "create-" + UUID.randomUUID());
+        PaymentResponse created = paymentService.createPayment(OLGA, create, "create-" + UUID.randomUUID());
 
         AuthorizePaymentRequest authorize = new AuthorizePaymentRequest();
         authorize.setAuthorizationCode("AUTH-1");
-        paymentService.authorizePayment(created.getPaymentId(), authorize, "authorize-" + UUID.randomUUID());
+        paymentService.authorizePayment(OLGA, created.getPaymentId(), authorize, "authorize-" + UUID.randomUUID());
 
         SettlePaymentRequest settle = new SettlePaymentRequest();
         settle.setSettlementReference("SET-1");
-        return paymentService.settlePayment(created.getPaymentId(), settle, "settle-" + UUID.randomUUID());
+        return paymentService.settlePayment(OLGA, created.getPaymentId(), settle, "settle-" + UUID.randomUUID());
     }
 
     /**

@@ -20,6 +20,10 @@ public class IdempotencyRecord {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
+    /** The subject whose key it is; null for keys recorded before they belonged to a caller. */
+    @Column(length = 255)
+    private String caller;
+
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 32)
     private IdempotencyOperation operation;
@@ -31,7 +35,7 @@ public class IdempotencyRecord {
     @Column(nullable = false, length = 16)
     private IdempotencyRecordStatus status;
 
-    /** SHA-256 of the request the key was first used for; null for keys recorded before it was kept. */
+    /** SHA-256 of the request the key was first used for; null only for keys recorded before it was kept, which have no caller either. */
     @Column(name = "request_fingerprint", length = 64)
     private String requestFingerprint;
 
@@ -46,6 +50,14 @@ public class IdempotencyRecord {
 
     public Long getId() {
         return id;
+    }
+
+    public String getCaller() {
+        return caller;
+    }
+
+    public void setCaller(String caller) {
+        this.caller = caller;
     }
 
     public IdempotencyOperation getOperation() {
