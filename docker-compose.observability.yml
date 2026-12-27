@@ -1,0 +1,85 @@
+# Metrics, alerts, traces and a dashboard for the local stack. Used on top of docker-compose.yml:
+#   docker compose -f docker-compose.yml -f docker-compose.observability.yml up --build
+# Everything here is for development: the pages need no login, so their ports are open to this machine only.
+
+x-tracing: &tracing
+  MANAGEMENT_OTLP_TRACING_ENDPOINT: http://jaeger:4318/v1/traces
+  # Every order is traced. By default it is one in ten.
+  MANAGEMENT_TRACING_SAMPLING_PROBABILITY: "1.0"
+
+services:
+  order-service:
+    environment: *tracing
+  payment-service:
+    environment: *tracing
+  inventory-service:
+    environment: *tracing
+  ledger-service:
+    environment: *tracing
+
+  # Metrics need a token, and one from scripts/dev-token.sh lasts an hour at most, so this makes a new one every ten
+  # minutes. It can read the private key, like everything that makes tokens.
+  metrics-token:
+    build:
+      context: observability
+      dockerfile_inline: |
+        FROM alpine:3.22
+        RUN apk add --no-cache bash openssl
+    init: true
+    command:
+      - bash
+      - -euc
+      - |
+        while true; do
+          DEV_TOKEN_TTL=3600 /app/scripts/dev-token.sh prometheus metrics:read > /tokens/new
+          chmod 644 /tokens/new
+          mv /tokens/new /tokens/metrics
+          sleep 600
+        done
+    volumes:
+      - ./scripts/dev-token.sh:/app/scripts/dev-token.sh:ro
+      - ./.dev-keys:/app/.dev-keys:ro
+      - metrics_token:/tokens
+    healthcheck:
+      test: ["CMD-SHELL", "test -s /tokens/metrics"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    ports:
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - ./observability/prometheus:/etc/prometheus:ro
+      - metrics_token:/tokens:ro
+    depends_on:
+      metrics-token:
+        condition: service_healthy
+
+  # Keeps traces in memory, so a restart forgets them.
+  jaeger:
+    image: jaegertracing/jaeger:2.23.0
+    ports:
+      - "127.0.0.1:16686:16686"
+
+  grafana:
+    image: grafana/grafana:13.4.1
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/pipeline.json
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on:
+      - prometheus
+      - jaeger
+
+volumes:
+  metrics_token:

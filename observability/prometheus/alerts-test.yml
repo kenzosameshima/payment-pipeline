@@ -1,0 +1,155 @@
+# promtool test rules alerts-test.yml
+rule_files:
+  - alerts.yml
+
+evaluation_interval: 10s
+
+tests:
+  - name: a healthy system is silent
+    interval: 10s
+    input_series:
+      - series: up{job="services", application="order-service"}
+        values: "1x120"
+      - series: orders_by_status{status="NEEDS_ATTENTION"}
+        values: "0x120"
+      - series: outbox_oldest_pending_age_seconds{application="order-service"}
+        values: "0 1 2 0 1x116"
+      - series: payments_provider_oldest_pending_seconds
+        values: "0 5 0x118"
+      - series: messaging_consumer_dead_lettered_total{application="ledger-service", topic="payment.events"}
+        values: "1x120"
+      - series: http_server_requests_seconds_count{application="order-service", outcome="SUCCESS"}
+        values: "0+100x120"
+      - series: http_server_requests_seconds_count{application="order-service", outcome="SERVER_ERROR"}
+        values: "0+1x120"
+    promql_expr_test:
+      # Dead letters from long ago stay counted, but are no news.
+      - expr: count(ALERTS)
+        eval_time: 15m
+        exp_samples: []
+
+  - name: the first dead letter of a service is seen, although its counter did not exist before
+    interval: 10s
+    input_series:
+      - series: messaging_consumer_dead_lettered_total{application="ledger-service", topic="payment.events"}
+        values: "_x90 1x120"
+    alert_rule_test:
+      - alertname: MessageDeadLettered
+        eval_time: 14m
+        exp_alerts: []
+      - alertname: MessageDeadLettered
+        eval_time: 16m
+        exp_alerts: &dead_letter
+          - exp_labels: {severity: critical, application: ledger-service, topic: payment.events}
+            exp_annotations:
+              summary: ledger-service gave up on a message from payment.events
+              runbook: docs/operations.md#messagedeadlettered
+      - alertname: MessageDeadLettered
+        eval_time: 30m
+        exp_alerts: []
+
+  - name: so is a later one
+    interval: 10s
+    input_series:
+      - series: messaging_consumer_dead_lettered_total{application="ledger-service", topic="payment.events"}
+        values: "1x90 2x60"
+    alert_rule_test:
+      - alertname: MessageDeadLettered
+        eval_time: 14m
+        exp_alerts: []
+      - alertname: MessageDeadLettered
+        eval_time: 16m
+        exp_alerts: *dead_letter
+
+  - name: orders that need a person, counted once however many instances report them
+    interval: 10s
+    input_series:
+      - series: orders_by_status{status="NEEDS_ATTENTION", instance="a"}
+        values: "0x5 2x10"
+      - series: orders_by_status{status="NEEDS_ATTENTION", instance="b"}
+        values: "0x5 2x10"
+    alert_rule_test:
+      - alertname: OrdersNeedAttention
+        eval_time: 2m
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations:
+              summary: 2 order(s) cannot finish by themselves
+              runbook: docs/operations.md#ordersneedattention
+
+  - name: the broker is away
+    interval: 10s
+    input_series:
+      - series: outbox_oldest_pending_age_seconds{application="order-service"}
+        values: "0+10x30"
+    alert_rule_test:
+      - alertname: OutboxStuck
+        eval_time: 30s
+        exp_alerts: []
+      - alertname: OutboxStuck
+        eval_time: 1m30s
+        exp_alerts:
+          - exp_labels: {severity: critical, application: order-service}
+            exp_annotations:
+              summary: order-service has not been able to publish a message for 1m 30s
+              runbook: docs/operations.md#outboxstuck
+
+  - name: a participant that is silent, a database that is away and a provider that does not answer
+    interval: 10s
+    input_series:
+      - series: orders_saga_timeouts_total{status="AWAITING_PAYMENT"}
+        values: "0+1x60"
+      - series: messaging_consumer_attempt_failures_total{application="payment-service", topic="payment.commands"}
+        values: "0+1x60"
+      - series: payments_provider_oldest_pending_seconds
+        values: "0+10x60"
+    alert_rule_test:
+      - alertname: OrderStepsTimeOut
+        eval_time: 5m
+        exp_alerts:
+          - exp_labels: {severity: warning, status: AWAITING_PAYMENT}
+            exp_annotations:
+              summary: Orders in AWAITING_PAYMENT get no answer in time
+              runbook: docs/operations.md#orderstepstimeout
+      - alertname: MessagesKeepFailing
+        eval_time: 5m
+        exp_alerts:
+          - exp_labels: {severity: warning, application: payment-service, topic: payment.commands}
+            exp_annotations:
+              summary: payment-service keeps failing to handle messages from payment.commands
+              runbook: docs/operations.md#messageskeepfailing
+      - alertname: ProviderDoesNotAnswer
+        eval_time: 1m
+        exp_alerts: []
+      - alertname: ProviderDoesNotAnswer
+        eval_time: 2m
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations:
+              summary: The payment provider has owed an answer for 2m 0s
+              runbook: docs/operations.md#providerdoesnotanswer
+
+  - name: a service that is gone, and one that fails a tenth of its requests
+    interval: 10s
+    input_series:
+      - series: up{job="services", application="ledger-service", instance="ledger-service:8081"}
+        values: "1x5 0x60"
+      - series: http_server_requests_seconds_count{application="order-service", outcome="SUCCESS"}
+        values: "0+9x60"
+      - series: http_server_requests_seconds_count{application="order-service", outcome="SERVER_ERROR"}
+        values: "0+1x60"
+    alert_rule_test:
+      - alertname: ServiceDown
+        eval_time: 5m
+        exp_alerts:
+          - exp_labels: {severity: critical, job: services, application: ledger-service, instance: "ledger-service:8081"}
+            exp_annotations:
+              summary: ledger-service cannot be scraped
+              runbook: docs/operations.md#servicedown
+      - alertname: ServerErrors
+        eval_time: 8m
+        exp_alerts:
+          - exp_labels: {severity: warning, application: order-service}
+            exp_annotations:
+              summary: 10% of the requests to order-service fail
+              runbook: docs/operations.md#servererrors
