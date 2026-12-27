@@ -57,6 +57,11 @@ public class SagaCommands {
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
+    public void refundPayment(Order order) {
+        paymentCommand(order, "RefundPayment");
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
     public void reserveStock(Order order, List<OrderItem> items) {
         UUID id = UUID.randomUUID();
         outbox.record(id, INVENTORY_COMMANDS, order.id(), "ReserveStock",

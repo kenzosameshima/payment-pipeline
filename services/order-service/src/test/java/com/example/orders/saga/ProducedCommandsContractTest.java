@@ -58,6 +58,7 @@ class ProducedCommandsContractTest {
         producers.put(new Example(PAYMENT, "authorize-payment"), () -> new Sent(placed(), "AuthorizePayment"));
         producers.put(new Example(PAYMENT, "settle-payment"), () -> new Sent(awaitingSettlement(), "SettlePayment"));
         producers.put(new Example(PAYMENT, "void-payment"), () -> new Sent(cancelling(), "VoidPayment"));
+        producers.put(new Example(PAYMENT, "refund-payment"), () -> new Sent(refunding(), "RefundPayment"));
         producers.put(new Example(INVENTORY, "reserve-stock"), () -> new Sent(awaitingStock(), "ReserveStock"));
         producers.put(new Example(INVENTORY, "release-stock"), () -> new Sent(cancelling(), "ReleaseStock"));
         return producers;
@@ -101,6 +102,16 @@ class ProducedCommandsContractTest {
     private UUID awaitingSettlement() {
         UUID orderId = awaitingStock();
         saga.on(Events.stockReserved(orderId));
+        return orderId;
+    }
+
+    private UUID refunding() {
+        UUID orderId = placed();
+        UUID paymentId = UUID.randomUUID();
+        saga.on(Events.paymentAuthorized(orderId, paymentId));
+        saga.on(Events.stockReserved(orderId));
+        saga.on(Events.paymentSettled(orderId, paymentId));
+        saga.refund(orderId, "olga", "returned");
         return orderId;
     }
 

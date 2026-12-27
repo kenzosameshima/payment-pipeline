@@ -33,6 +33,19 @@ class SagaEventParserTest {
         assertThat(event.get().reason()).isNull();
     }
 
+    /** The payment service may add a status, and the saga only looks for the ones it knows. */
+    @Test
+    void readsTheStatusOfThePaymentWhateverItIs() {
+        String json = Events.paymentEventJson(eventId, "PaymentVoidRejected", orderId, paymentId, "no");
+
+        assertThat(parser.parse(json).orElseThrow().paymentStatus()).isEqualTo("AUTHORIZED");
+        assertThat(parser.parse(json.replace("\"AUTHORIZED\"", "\"SOMETHING_NEW\"")).orElseThrow().paymentStatus()).isEqualTo("SOMETHING_NEW");
+        for (String unreadable : List.of("null", "7", "{\"name\":\"SETTLED\"}")) {
+            assertThat(parser.parse(json.replace("\"AUTHORIZED\"", unreadable)).orElseThrow().paymentStatus()).as(unreadable).isNull();
+        }
+        assertThat(parser.parse(json.replace(",\"status\":\"AUTHORIZED\"", "")).orElseThrow().paymentStatus()).as("missing").isNull();
+    }
+
     @Test
     void readsAnInventoryEventByItsOrderId() {
         Optional<SagaEvent> event = parser.parse(Events.inventoryEventJson(eventId, "StockReservationFailed", orderId, "Insufficient stock: A (not stocked)"));
@@ -82,8 +95,8 @@ class SagaEventParserTest {
     }
 
     @Test
-    void rejectsAnAuthorizationOrSettlementThatDoesNotSayWhatWasPaid() {
-        for (String type : List.of("PaymentAuthorized", "PaymentSettled")) {
+    void rejectsAnEventThatMovesMoneyWithoutSayingWhichAndHowMuch() {
+        for (String type : List.of("PaymentAuthorized", "PaymentSettled", "PaymentRefunded")) {
             String json = "{\"eventId\":\"" + eventId + "\",\"eventType\":\"" + type + "\",\"orderId\":\"" + orderId + "\"}";
 
             assertThatThrownBy(() -> parser.parse(json)).isInstanceOf(MalformedEventException.class).hasMessageContaining("amount");

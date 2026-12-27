@@ -16,6 +16,8 @@ public enum SagaEventType {
     PAYMENT_SETTLEMENT_REJECTED("PaymentSettlementRejected"),
     PAYMENT_VOIDED("PaymentVoided"),
     PAYMENT_VOID_REJECTED("PaymentVoidRejected"),
+    PAYMENT_REFUNDED("PaymentRefunded"),
+    PAYMENT_REFUND_REJECTED("PaymentRefundRejected"),
     STOCK_RESERVED("StockReserved"),
     STOCK_RESERVATION_FAILED("StockReservationFailed"),
     STOCK_RELEASED("StockReleased");
