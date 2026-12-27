@@ -480,7 +480,7 @@ GitHub Actions workflows (repository root):
 - [ ] API rate limiting & throttling
 - [ ] Structured logging (SLF4J + ELK)
 - [x] Metrics collection (Micrometer + Prometheus)
-- [ ] Distributed tracing (OpenTelemetry)
+- [x] Distributed tracing (OpenTelemetry)
 - [ ] OpenAPI/Swagger documentation
 - [ ] Load testing (Gatling/JMeter)
 - [ ] Data encryption at rest

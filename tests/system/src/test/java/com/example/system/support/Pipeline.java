@@ -144,6 +144,10 @@ public final class Pipeline implements AutoCloseable {
         return paymentDatabase;
     }
 
+    public Database inventoryDatabase() {
+        return inventoryDatabase;
+    }
+
     public Database ledgerDatabase() {
         return ledgerDatabase;
     }

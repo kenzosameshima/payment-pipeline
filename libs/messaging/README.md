@@ -44,6 +44,9 @@ public void placeOrder(...) {
 - The relay publishes to the **topic stored on each row**, keyed by the row's key, so messages with one key keep
   their order. A failed send stops the batch, and an advisory lock lets one relay run at a time across
   instances.
+- The message belongs to **the trace it was written in** ([ADR 0008](../../docs/adr/0008-distributed-tracing.md)): the row stores
+  it, and the relay sends it on as a `traceparent` header. Written in no trace, as by a timeout, it continues that of the
+  last message with its key. For a consumer to continue it, set `spring.kafka.listener.observation-enabled=true`.
 - Delivery is **at-least-once**. Put the same `eventId` in the payload so consumers can deduplicate.
 - Give the service more than one scheduling thread (`spring.task.scheduling.pool.size`): the relay can wait seconds for
   the broker, and with Spring Boot's default of one thread every other scheduled task waits with it.
@@ -93,6 +96,7 @@ Registered as the container's error handler, nothing to write:
 |-------|----------------|
 | `MessagingAutoConfigurationTest` | A service that opts into nothing gets no polling and no table access |
 | `OutboxWriterTest` | Written in the caller's transaction, gone on rollback, refused outside a transaction |
+| `OutboxTracingTest` | Real database and broker: a message is published in the trace that wrote it, or in that of its key, or without any |
 | `OutboxRepositoryTest` | Oldest-first reads, purge, and the relay lock being exclusive across transactions (real PostgreSQL) |
 | `OutboxRelayTest` | Lock, ordering, stop at the first failure, batch size |
 | `KafkaOutboxPublisherTest` | A broker that cannot be reached is a failed publish, counted and retried, not a crash of the relay run |

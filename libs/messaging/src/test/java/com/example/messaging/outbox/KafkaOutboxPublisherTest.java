@@ -1,5 +1,6 @@
 package com.example.messaging.outbox;
 
+import com.example.observability.Traces;
 import org.apache.kafka.clients.producer.ProducerConfig;
 import org.apache.kafka.common.serialization.StringSerializer;
 import org.junit.jupiter.api.Test;
@@ -23,11 +24,11 @@ class KafkaOutboxPublisherTest {
                 ProducerConfig.MAX_BLOCK_MS_CONFIG, 200,
                 ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class,
                 ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, StringSerializer.class));
-        OutboxPublisher publisher = new KafkaOutboxPublisher(new KafkaTemplate<>(producers),
+        OutboxPublisher publisher = new KafkaOutboxPublisher(new KafkaTemplate<>(producers), Traces.NONE,
                 new OutboxProperties(10, Duration.ofSeconds(5), Duration.ofHours(24)));
         try {
             assertThatThrownBy(() -> publisher.publish(new OutboxRecord(1, UUID.randomUUID(), UUID.randomUUID(),
-                    "payment.events", "PaymentCreated", "{}", OffsetDateTime.now())))
+                    "payment.events", "PaymentCreated", "{}", null, OffsetDateTime.now())))
                     .isInstanceOf(OutboxPublishException.class);
         } finally {
             producers.destroy();

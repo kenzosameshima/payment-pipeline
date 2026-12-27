@@ -44,6 +44,7 @@ the caller that made it, and so does an idempotency key. See [ADR 0004](docs/adr
 | Path | Purpose |
 |------|---------|
 | `libs/messaging` | Shared building blocks: transactional outbox, processed-message record for exactly-once effects, retries and dead letters (Spring Boot auto-configuration) |
+| `libs/observability` | Shared tracing: one trace per order, also across work that waits in a table (Spring Boot auto-configuration) |
 | `libs/http-security` | Shared rules for the HTTP APIs: token verification, scopes per route, denied by default (Spring Boot auto-configuration) |
 | `services/order-service` | Takes orders and drives each one through payment and stock as a saga, with compensation and timeouts (own PostgreSQL) |
 | `services/payment-service` | Payment creation, authorization, settlement, declining, voiding and refunds; an HTTP API and a command consumer; publishes payment events (own PostgreSQL) |
@@ -107,4 +108,4 @@ curl -H "Authorization: Bearer $OLGA" localhost:8083/actuator/prometheus       #
 Each service has its own README: [order](services/order-service/README.md),
 [payment](services/payment-service/README.md), [inventory](services/inventory-service/README.md),
 [ledger](services/ledger-service/README.md), [provider simulator](services/provider-simulator/README.md),
-[reconciliation tool](tools/reconciliation/README.md), [messaging library](libs/messaging/README.md), [HTTP security library](libs/http-security/README.md).
+[reconciliation tool](tools/reconciliation/README.md), [messaging library](libs/messaging/README.md), [observability library](libs/observability/README.md), [HTTP security library](libs/http-security/README.md).

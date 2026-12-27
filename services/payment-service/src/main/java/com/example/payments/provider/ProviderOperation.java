@@ -8,8 +8,10 @@ import java.util.UUID;
  * @param id       also the idempotency key of every attempt
  * @param attempts how many times it was, or may have been, sent
  * @param reason   why the provider refused it; null otherwise
+ * @param traceparent the trace it was asked for in; null if there was none
  */
-public record ProviderOperation(UUID id, UUID paymentId, Kind kind, Status status, int attempts, String reason) {
+public record ProviderOperation(UUID id, UUID paymentId, Kind kind, Status status, int attempts, String reason,
+                                String traceparent) {
 
     public enum Kind {
         AUTHORIZE,
