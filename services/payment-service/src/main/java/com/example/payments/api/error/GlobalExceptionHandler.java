@@ -7,6 +7,7 @@ import com.example.payments.service.exception.InvalidPaymentStateException;
 import com.example.payments.service.exception.MissingIdempotencyKeyException;
 import com.example.payments.service.exception.PaymentBelongsToOrderException;
 import com.example.payments.service.exception.PaymentNotFoundException;
+import com.example.payments.service.exception.PaymentRefusedException;
 import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -119,6 +120,15 @@ public class GlobalExceptionHandler {
         return build(HttpStatus.UNPROCESSABLE_ENTITY,
                 "INVALID_PAYMENT_STATE",
                 "Payment transition is not allowed",
+                request,
+                List.of(ex.getMessage()));
+    }
+
+    @ExceptionHandler(PaymentRefusedException.class)
+    public ResponseEntity<ApiError> handleRefused(PaymentRefusedException ex, HttpServletRequest request) {
+        return build(HttpStatus.UNPROCESSABLE_ENTITY,
+                "PAYMENT_REFUSED",
+                "The payment provider refused the operation",
                 request,
                 List.of(ex.getMessage()));
     }

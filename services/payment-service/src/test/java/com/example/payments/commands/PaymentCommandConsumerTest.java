@@ -72,6 +72,8 @@ class PaymentCommandConsumerTest {
         UUID orderId = UUID.randomUUID();
 
         send(Commands.authorize(orderId, "40", "EUR"));
+        // A void that overtakes the call to the provider cancels it, and then there is no authorization to see.
+        eventsFor(orderId, 2, Duration.ZERO);
         send(Commands.voidPayment(orderId));
 
         assertThat(types(eventsFor(orderId, 3, Duration.ZERO)))

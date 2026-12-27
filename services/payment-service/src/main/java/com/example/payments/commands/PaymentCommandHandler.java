@@ -5,6 +5,10 @@ import com.example.payments.domain.Payment;
 import com.example.payments.domain.PaymentStatus;
 import com.example.payments.events.PaymentEventType;
 import com.example.payments.events.PaymentEvents;
+import com.example.payments.provider.ProviderOperation;
+import com.example.payments.provider.ProviderOperation.Kind;
+import com.example.payments.provider.ProviderOperations;
+import com.example.payments.provider.ProviderRequests;
 import com.example.payments.repository.PaymentRepository;
 import com.example.payments.repository.VoidedOrders;
 import com.example.payments.service.PaymentLifecycle;
@@ -16,9 +20,11 @@ import org.springframework.transaction.annotation.Transactional;
 import java.util.Optional;
 
 /**
- * Applies a command from the order service, exactly once, however many times it is delivered.
+ * Applies a command from the order service, exactly once, however many times it is delivered. Applying one means
+ * recording what to ask the payment provider; the provider is called afterwards, outside this transaction, and the event
+ * that answers the command is published when the provider has answered.
  *
- * The claim on the command id, the payment change and the event for it commit in one transaction. If anything
+ * The claim on the command id, the request to the provider and any event commit in one transaction. If anything
  * fails after the claim, it rolls back with the rest, so a retry can still apply the command; if it succeeds, a
  * duplicate finds the claim and does nothing.
  *
@@ -36,9 +42,11 @@ import java.util.Optional;
 public class PaymentCommandHandler {
 
     public enum Outcome {
-        AUTHORIZED,
+        /** The provider is being asked; the event that says how it went follows its answer. */
+        REQUESTED,
+        /** The provider was asked before and has not answered; its answer will do for this command too. */
+        IN_PROGRESS,
         DECLINED,
-        SETTLED,
         VOIDED,
         /** The command could not be applied to the payment's state; a rejection event was published. */
         REJECTED,
@@ -57,17 +65,23 @@ public class PaymentCommandHandler {
     private final VoidedOrders voidedOrders;
     private final PaymentLifecycle lifecycle;
     private final PaymentEvents events;
+    private final ProviderRequests requests;
+    private final ProviderOperations operations;
 
     public PaymentCommandHandler(ProcessedMessages processedMessages,
                                  PaymentRepository payments,
                                  VoidedOrders voidedOrders,
                                  PaymentLifecycle lifecycle,
-                                 PaymentEvents events) {
+                                 PaymentEvents events,
+                                 ProviderRequests requests,
+                                 ProviderOperations operations) {
         this.processedMessages = processedMessages;
         this.payments = payments;
         this.voidedOrders = voidedOrders;
         this.lifecycle = lifecycle;
         this.events = events;
+        this.requests = requests;
+        this.operations = operations;
     }
 
     @Transactional
@@ -93,28 +107,37 @@ public class PaymentCommandHandler {
         }
 
         Payment payment = lifecycle.createForOrder(command.orderId(), command.amount(), command.currency());
-        return lifecycle.authorize(payment).getStatus() == PaymentStatus.DECLINED ? Outcome.DECLINED : Outcome.AUTHORIZED;
+        return requests.authorize(payment).getStatus() == PaymentStatus.DECLINED ? Outcome.DECLINED : Outcome.REQUESTED;
     }
 
     private Outcome settle(PaymentCommand command) {
-        Optional<Payment> found = payments.findByOrderId(command.orderId());
+        Optional<Payment> found = payments.lockByOrderId(command.orderId());
         if (found.isEmpty()) {
             return notFound(command);
         }
         Payment payment = found.get();
         return switch (payment.getStatus()) {
-            case AUTHORIZED -> {
-                lifecycle.settle(payment);
-                yield Outcome.SETTLED;
-            }
+            case AUTHORIZED -> settleAuthorized(payment);
             case SETTLED -> acknowledge(PaymentEventType.PAYMENT_SETTLED, payment, null);
             default -> reject(PaymentEventType.PAYMENT_SETTLEMENT_REJECTED, payment,
                     "The payment is " + payment.getStatus() + "; only AUTHORIZED payments can be settled");
         };
     }
 
+    private Outcome settleAuthorized(Payment payment) {
+        Optional<ProviderOperation> asked = operations.find(payment.getId(), Kind.CAPTURE);
+        if (asked.isPresent()) {
+            return askedBefore(asked.get(), PaymentEventType.PAYMENT_SETTLEMENT_REJECTED, payment);
+        }
+        if (operations.find(payment.getId(), Kind.VOID).isPresent()) {
+            return reject(PaymentEventType.PAYMENT_SETTLEMENT_REJECTED, payment, "The payment is being voided");
+        }
+        requests.capture(payment);
+        return Outcome.REQUESTED;
+    }
+
     private Outcome voidPayment(PaymentCommand command) {
-        Optional<Payment> found = payments.findByOrderId(command.orderId());
+        Optional<Payment> found = payments.lockByOrderId(command.orderId());
         if (found.isEmpty()) {
             // Whoever asked is waiting to be told it is done, and an authorization that turns up later must do nothing.
             boolean first = voidedOrders.add(command.orderId());
@@ -123,15 +146,32 @@ public class PaymentCommandHandler {
         }
         Payment payment = found.get();
         return switch (payment.getStatus()) {
-            case CREATED, AUTHORIZED -> {
-                lifecycle.voidPayment(payment);
-                yield Outcome.VOIDED;
-            }
+            case CREATED, AUTHORIZED -> voidUnsettled(payment);
             case VOIDED -> acknowledge(PaymentEventType.PAYMENT_VOIDED, payment, null);
             case DECLINED -> acknowledge(PaymentEventType.PAYMENT_VOIDED, payment, "Nothing to void: the payment was declined");
             case SETTLED -> reject(PaymentEventType.PAYMENT_VOID_REJECTED, payment,
                     "The payment is already SETTLED and cannot be voided");
         };
+    }
+
+    private Outcome voidUnsettled(Payment payment) {
+        Optional<ProviderOperation> asked = operations.find(payment.getId(), Kind.VOID);
+        if (asked.isPresent()) {
+            return askedBefore(asked.get(), PaymentEventType.PAYMENT_VOID_REJECTED, payment);
+        }
+        boolean providerNeverHeardOfIt = payment.getStatus() == PaymentStatus.CREATED
+                && operations.find(payment.getId(), Kind.AUTHORIZE).map(authorize -> operations.cancelUnsent(authorize.id())).orElse(true);
+        if (providerNeverHeardOfIt) {
+            lifecycle.voidPayment(payment);
+            return Outcome.VOIDED;
+        }
+        requests.voidPayment(payment);
+        return Outcome.REQUESTED;
+    }
+
+    /** A repeated command: its answer is on the way, or it was a refusal, which is told again. */
+    private Outcome askedBefore(ProviderOperation operation, PaymentEventType rejection, Payment payment) {
+        return operation.isPending() ? Outcome.IN_PROGRESS : reject(rejection, payment, operation.reason());
     }
 
     /** The payment is already as the command wants it: change nothing, but say so again. */

@@ -1,7 +1,9 @@
 package com.example.payments.api;
 
+import com.example.payments.commands.PaymentCommand;
 import com.example.payments.commands.PaymentCommandHandler;
 import com.example.payments.commands.PaymentCommandHandler.Outcome;
+import com.example.payments.provider.ProviderWorker;
 import com.example.payments.support.Commands;
 import com.example.payments.support.PaymentApi;
 import com.example.payments.support.PostgresTestConfig;
@@ -21,7 +23,8 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /** The rules a payment obeys whichever way it is made, seen from the HTTP API. */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {"outbox.relay.enabled=false", "spring.kafka.listener.auto-startup=false"})
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {"outbox.relay.enabled=false", "spring.kafka.listener.auto-startup=false",
+        "payments.provider.worker.enabled=false"})
 @Import(PostgresTestConfig.class)
 class PaymentRulesTest {
 
@@ -30,6 +33,9 @@ class PaymentRulesTest {
 
     @Autowired
     private PaymentCommandHandler commands;
+
+    @Autowired
+    private ProviderWorker worker;
 
     @Autowired
     private JdbcTemplate jdbc;
@@ -67,8 +73,8 @@ class PaymentRulesTest {
         String cheap = PaymentApi.paymentIdOf(api.create(key(), orderId.toString(), "0.01", "USD"));
         api.authorize(cheap, key());
 
-        assertThat(commands.handle(Commands.authorize(orderId, "500", "USD"))).isEqualTo(Outcome.AUTHORIZED);
-        assertThat(commands.handle(Commands.settle(orderId))).isEqualTo(Outcome.SETTLED);
+        assertThat(handle(Commands.authorize(orderId, "500", "USD"))).isEqualTo(Outcome.REQUESTED);
+        assertThat(handle(Commands.settle(orderId))).isEqualTo(Outcome.REQUESTED);
 
         assertThat(events("PaymentSettled", orderId)).singleElement().satisfies(event -> {
             assertThat(JsonPath.<String>read(event, "$.amount")).isEqualTo("500.0000");
@@ -81,7 +87,7 @@ class PaymentRulesTest {
     @Test
     void anOrdersPaymentCannotBeMovedOverHttp() {
         UUID orderId = UUID.randomUUID();
-        commands.handle(Commands.authorize(orderId, "500", "USD"));
+        handle(Commands.authorize(orderId, "500", "USD"));
         String paymentId = JsonPath.read(events("PaymentAuthorized", orderId).get(0), "$.paymentId");
 
         for (ResponseEntity<String> response : List.of(api.settle(paymentId, key()), api.authorize(paymentId, key()))) {
@@ -90,7 +96,7 @@ class PaymentRulesTest {
         }
 
         assertThat(events("PaymentSettled", orderId)).isEmpty();
-        assertThat(commands.handle(Commands.settle(orderId))).as("the order still can").isEqualTo(Outcome.SETTLED);
+        assertThat(handle(Commands.settle(orderId))).as("the order still can").isEqualTo(Outcome.REQUESTED);
     }
 
     private List<String> events(String type, UUID merchantReference) {
@@ -105,5 +111,14 @@ class PaymentRulesTest {
 
     private static String key() {
         return "key-" + UUID.randomUUID();
+    }
+
+    /** Applies the command, and then whatever it asked of the payment provider. */
+    private Outcome handle(PaymentCommand command) {
+        Outcome outcome = commands.handle(command);
+        while (worker.runReady() > 0) {
+            // until the provider has answered everything
+        }
+        return outcome;
     }
 }
