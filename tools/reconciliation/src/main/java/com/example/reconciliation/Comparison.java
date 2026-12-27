@@ -73,9 +73,9 @@ final class Comparison {
             }
         }
         for (Payment payment : snapshot.payments()) {
-            if (payment.status() == PaymentStatus.SETTLED && payment.orderId() != null && !ordersById.containsKey(payment.orderId())) {
+            if (payment.status().wasSettled() && payment.orderId() != null && !ordersById.containsKey(payment.orderId())) {
                 report(Code.SETTLED_FOR_UNKNOWN_ORDER, payment.orderId(), payment.id(),
-                        "The payment is SETTLED for an order that the order service does not know.", payment.updatedAt());
+                        "The payment is " + payment.status() + " for an order that the order service does not know.", payment.updatedAt());
             }
         }
     }
@@ -102,8 +102,10 @@ final class Comparison {
                 }
             }
             default -> {
-                if (settled) {
-                    reportOrder(Code.ORDER_UNFINISHED_BUT_SETTLED, order, payment, "The payment is SETTLED, but its order is still " + order.status() + ".");
+                // Refunded counts too: the order should have ended CANCELLED.
+                if (payment != null && payment.status().wasSettled()) {
+                    reportOrder(Code.ORDER_UNFINISHED_BUT_SETTLED, order, payment,
+                            "The payment is " + payment.status() + ", but its order is still " + order.status() + ".");
                 }
             }
         }

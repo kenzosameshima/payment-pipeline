@@ -75,6 +75,15 @@ class ComparisonTest {
         }
 
         @Test
+        void aConfirmedOrderDisagreesWithAPaymentThatWasRefunded() {
+            order(OrderStatus.CONFIRMED, "P1", "10", "USD", LONG_AGO);
+            payment("O1", PaymentStatus.REFUNDED, "10", "USD", LONG_AGO);
+
+            assertThat(compare().disagreements()).filteredOn(finding -> finding.code() == Code.ORDER_CONFIRMED_NOT_SETTLED)
+                    .extracting(Finding::sentence).containsExactly("The order is CONFIRMED, but its payment is REFUNDED.");
+        }
+
+        @Test
         void aConfirmedOrderNeedsAPaymentOfItsAmount() {
             settledPaymentIn("11", "USD");
             order(OrderStatus.CONFIRMED, "P1", "10", "USD", LONG_AGO);
@@ -116,6 +125,26 @@ class ComparisonTest {
             order(status, null, "10", "USD", LONG_AGO);
 
             assertDisagreements(Code.ORDER_UNFINISHED_BUT_SETTLED);
+        }
+
+        @ParameterizedTest
+        @EnumSource(value = OrderStatus.class, names = {"AWAITING_PAYMENT", "AWAITING_STOCK", "AWAITING_SETTLEMENT", "CANCELLING"})
+        void anOrderNeverHeardThatItsPaymentWasRefunded(OrderStatus status) {
+            payment("O1", PaymentStatus.REFUNDED, "10", "USD", LONG_AGO);
+            order(status, null, "10", "USD", LONG_AGO);
+
+            assertThat(compare().disagreements()).filteredOn(finding -> finding.code() == Code.ORDER_UNFINISHED_BUT_SETTLED)
+                    .extracting(Finding::sentence).containsExactly("The payment is REFUNDED, but its order is still " + status + ".");
+        }
+
+        @ParameterizedTest
+        @EnumSource(value = OrderStatus.class, names = {"CANCELLED", "REJECTED"})
+        void anUndoneOrderWhoseMoneyWasGivenBackIsAsIntended(OrderStatus status) {
+            payment("O1", PaymentStatus.REFUNDED, "10", "USD", LONG_AGO);
+            order(status, "P1", "10", "USD", LONG_AGO);
+
+            assertThat(compare().disagreements()).extracting(Finding::code)
+                    .doesNotContain(Code.ORDER_UNDONE_BUT_SETTLED, Code.ORDER_UNDONE_BUT_HELD, Code.ORDER_PAYMENT_MISMATCH);
         }
 
         /** It timed out before it heard of the payment, whose void nevertheless found it. */
@@ -163,6 +192,14 @@ class ComparisonTest {
             settledPaymentIn("10", "USD");
 
             assertDisagreements(Code.SETTLED_FOR_UNKNOWN_ORDER);
+        }
+
+        @Test
+        void aRefundedPaymentIsForAnOrderNobodyKnows() {
+            payment("O1", PaymentStatus.REFUNDED, "10", "USD", LONG_AGO);
+
+            assertThat(compare().disagreements()).filteredOn(finding -> finding.code() == Code.SETTLED_FOR_UNKNOWN_ORDER)
+                    .extracting(Finding::sentence).containsExactly("The payment is REFUNDED for an order that the order service does not know.");
         }
 
         @Test

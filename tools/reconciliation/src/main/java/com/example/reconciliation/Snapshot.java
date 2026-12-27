@@ -16,7 +16,12 @@ record Snapshot(List<Order> orders, List<Payment> payments, List<LedgerEntry> en
     }
 
     enum PaymentStatus {
-        CREATED, AUTHORIZED, SETTLED, DECLINED, VOIDED
+        CREATED, AUTHORIZED, SETTLED, REFUNDED, DECLINED, VOIDED;
+
+        /** Whether the money was ever taken. A REFUNDED payment was SETTLED first. */
+        boolean wasSettled() {
+            return this == SETTLED || this == REFUNDED;
+        }
     }
 
     enum ProviderStatus {

@@ -145,7 +145,7 @@ class ReconciliationTest {
     /** A value nobody understands must not be skipped over, nor guessed at. */
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
-            "\"SETTLED\"     | \"REFUNDED\"",
+            "\"SETTLED\"     | \"PARTLY_REFUNDED\"",
             "\"SETTLED\"     | null",
             "\"10.0000\"     | \"ten\"",
             "\"10.0000\"     | 10.0",
