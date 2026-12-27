@@ -249,6 +249,14 @@ configs:
       # By default this image acknowledges a message before it is on disk, so a crash of the broker could lose messages
       # that the outbox has already marked as published.
       write_caching_default: false
+      # The image sets these for development by itself, but only if this file does not exist. Without the first one no topic
+      # is ever created, and no order gets anywhere.
+      auto_create_topics_enabled: true
+      fetch_reads_debounce_timeout: 10
+      group_initial_rebalance_delay: 0
+      group_topic_partitions: 3
+      log_segment_size_min: 1
+      storage_min_free_bytes: 10485760
 
 volumes:
   postgres_data:
