@@ -173,6 +173,14 @@ public final class Pipeline implements AutoCloseable {
         return Http.get(orders.url() + "/api/v1/orders/" + id, token("orders:read")).expect(200).json();
     }
 
+    void refundOrder(String id, String note) {
+        Http.Response response = Http.send("POST", orders.url() + "/api/v1/orders/" + id + "/refund", token("orders:operate"),
+                Map.of("note", note), Map.of());
+        if (response.status() / 100 != 2) {
+            throw new AssertionError("The refund of order " + id + " was answered with " + response.status() + ": " + response.body());
+        }
+    }
+
     void setStock(String sku, int available) {
         Http.send("PUT", inventory.url() + "/api/v1/stock/" + sku, token("stock:operate"), Map.of("available", available), Map.of()).expect(200);
     }
@@ -189,7 +197,7 @@ public final class Pipeline implements AutoCloseable {
     public JsonNode atProvider(String paymentId) {
         Http.Response response = Http.get(provider.url() + "/v1/payments/" + paymentId, null);
         return response.status() == 404
-                ? Http.JSON.valueToTree(Map.of("status", "NONE", "authorizations", 0, "captures", 0, "voids", 0))
+                ? Http.JSON.valueToTree(Map.of("status", "NONE", "authorizations", 0, "captures", 0, "refunds", 0, "voids", 0))
                 : response.expect(200).json();
     }
 

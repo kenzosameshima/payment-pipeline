@@ -7,7 +7,7 @@ the [provider simulator](../../services/provider-simulator/README.md). The saga 
 ## Running them
 
 Docker must be running. `./mvnw verify` runs them after packaging the services; `./mvnw test` does not. They take about
-three minutes. Run these from the repository root:
+four minutes. Run these from the repository root:
 
 ```bash
 # only the system tests
@@ -34,6 +34,9 @@ started or killed. When a test fails, the end of each log is printed as well.
 | `DatabaseOutageIT` | The payment database is killed until a command has failed 6 times, which would dead-letter it for any other reason | A database outage is retried without a limit. Orders that waited longer than the saga does are cancelled, and their late authorization is voided or ignored |
 | `DuplicateMessagesIT` | Every command and event of three finished orders is published again, and the requests are sent again | Each message's id is recorded with its effect. The services publish nothing in response |
 | `DeadLetterReprocessingIT` | A column of the ledger is renamed under it, so a settlement is dead-lettered. The column is put back and the dead letter is published to its topic again, twice | The failed attempts left no trace, so the first one is applied. The second is a duplicate |
+| `RefundIT` (return) | Nothing breaks. An operator refunds a confirmed order | The refund and the release of the stock are steps of the same saga |
+| `RefundIT` (crash) | The provider has refunded payments, their answers are lost, and the payment service is killed before it knows | As for a capture: the intent is committed first, and asking again with the same key does not refund again |
+| `RefundIT` (given up) | The payment service is down for so long after a capture that the saga gives the order up. It cannot void the payment and asks for a person, who refunds it | The saga remembers that the money was taken, and only a refund undoes that |
 | `ReconciliationIT` | A ledger entry is moved to a payment nobody knows, then put back | The [reconciliation](../../tools/reconciliation/README.md) reports the lost settlement and the entry without a payment |
 
 Every test ends with the same check (`Orders.assertConsistent`). It first waits until no message is unhandled, no outbox
@@ -41,6 +44,8 @@ has anything to publish and the provider owes no answer. Then:
 
 - every order is `CONFIRMED`, `CANCELLED` or `REJECTED`;
 - a `CONFIRMED` order has one capture at the provider, one `SETTLED` payment and one ledger entry of its amount;
+- a refunded order is `CANCELLED`, with one capture and one refund at the provider, a `REFUNDED` payment, and two ledger
+  entries that cancel out;
 - any other order has no capture, no hold left at the provider and no ledger entry;
 - the reserved stock is what the `CONFIRMED` orders asked for;
 - the ledger's totals are the sums of its entries;
