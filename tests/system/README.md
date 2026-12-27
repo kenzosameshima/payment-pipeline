@@ -34,6 +34,7 @@ started or killed. When a test fails, the end of each log is printed as well.
 | `DatabaseOutageIT` | The payment database is killed until a command has failed 6 times, which would dead-letter it for any other reason | A database outage is retried without a limit. Orders that waited longer than the saga does are cancelled, and their late authorization is voided or ignored |
 | `DuplicateMessagesIT` | Every command and event of three finished orders is published again, and the requests are sent again | Each message's id is recorded with its effect. The services publish nothing in response |
 | `DeadLetterReprocessingIT` | A column of the ledger is renamed under it, so a settlement is dead-lettered. The column is put back and the dead letter is published to its topic again, twice | The failed attempts left no trace, so the first one is applied. The second is a duplicate |
+| `ReconciliationIT` | A ledger entry is moved to a payment nobody knows, then put back | The [reconciliation](../../tools/reconciliation/README.md) reports the lost settlement and the entry without a payment |
 
 Every test ends with the same check (`Orders.assertConsistent`). It first waits until no message is unhandled, no outbox
 has anything to publish and the provider owes no answer. Then:
@@ -43,7 +44,8 @@ has anything to publish and the provider owes no answer. Then:
 - any other order has no capture, no hold left at the provider and no ledger entry;
 - the reserved stock is what the `CONFIRMED` orders asked for;
 - the ledger's totals are the sums of its entries;
-- there are no dead letters except the one a test meant to cause.
+- there are no dead letters except the one a test meant to cause;
+- the reconciliation, run with no grace period over everything all tests have done so far, finds nothing.
 
 ## How it differs from docker-compose.yml
 

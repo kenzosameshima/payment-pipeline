@@ -84,6 +84,13 @@
             </exclusions>
         </dependency>
 
+        <!-- Run in process at the end of every test. -->
+        <dependency>
+            <groupId>com.example</groupId>
+            <artifactId>reconciliation</artifactId>
+            <version>${project.version}</version>
+            <scope>test</scope>
+        </dependency>
         <dependency>
             <groupId>com.example</groupId>
             <artifactId>http-security</artifactId>

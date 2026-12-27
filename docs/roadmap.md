@@ -11,8 +11,9 @@ Each milestone is shippable on its own.
    Processed-messages table, retries with backoff, dead-letter topic.
 4. **Order and Inventory services with a saga.** *(done, see [ADR 0003](adr/0003-order-saga.md))*
    Compensation on failure and timeouts for stuck steps.
-5. **Failure-injection tests.** Kill a service mid-flow, duplicate messages, broker
-   downtime. Document what happens and why state stays consistent.
+5. **Failure-injection tests.** *(done, see [the system tests](../tests/system/README.md) and [ADR 0006](adr/0006-reconciliation.md))*
+   Kill a service mid-flow, duplicate messages, broker and database downtime, reprocessing of dead letters,
+   and a reconciliation of all services with the payment provider.
 6. **Observability and load testing.** OpenTelemetry traces across services, Grafana
    dashboard, k6 run with one documented bottleneck and fix.
 7. **Write-up.** Architecture and sequence diagrams, trade-offs (saga vs 2PC,

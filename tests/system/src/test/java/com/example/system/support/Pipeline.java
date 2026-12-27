@@ -1,14 +1,18 @@
 package com.example.system.support;
 
 import com.example.httpsecurity.test.TestTokens;
+import com.example.reconciliation.Reconciliation;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.apache.kafka.common.TopicPartition;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.testcontainers.lifecycle.Startables;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.PrintStream;
 import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyPair;
@@ -200,6 +204,28 @@ public final class Pipeline implements AutoCloseable {
                 .filter(line -> line.startsWith(name + "{") && line.contains(labels))
                 .mapToDouble(line -> Double.parseDouble(line.substring(line.lastIndexOf(' ') + 1)))
                 .sum();
+    }
+
+    /** @param exitCode one of the constants of {@link Reconciliation} */
+    public record Reconciled(int exitCode, String report) {
+    }
+
+    /**
+     * Compares everything all tests have done so far. There is no grace period, so call it when the pipeline is quiet: then
+     * any contradiction is a real one.
+     */
+    public Reconciled reconcile() {
+        ByteArrayOutputStream report = new ByteArrayOutputStream();
+        try (PrintStream out = new PrintStream(report, true, StandardCharsets.UTF_8)) {
+            int exitCode = Reconciliation.run(Map.of(
+                    "RECONCILIATION_ORDERS_URL", orders.url(),
+                    "RECONCILIATION_PAYMENTS_URL", payments.url(),
+                    "RECONCILIATION_LEDGER_URL", ledger.url(),
+                    "RECONCILIATION_PROVIDER_URL", provider.url(),
+                    "RECONCILIATION_TOKEN", token("reconciliation:read ledger:read"),
+                    "RECONCILIATION_GRACE_PERIOD", "PT0S"), out, out);
+            return new Reconciled(exitCode, report.toString(StandardCharsets.UTF_8));
+        }
     }
 
     private String token(String scope) {

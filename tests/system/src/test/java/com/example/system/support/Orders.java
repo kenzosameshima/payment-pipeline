@@ -136,6 +136,8 @@ public final class Orders {
         softly.assertThat(level.path("available").asInt()).as("available stock").isEqualTo(stock - confirmedQuantity);
         checkLedgerTotals(softly);
         softly.assertThat(pipeline.broker().deadLetters() - deadLettersBefore).as("dead letters").isEqualTo(deadLetters);
+        Pipeline.Reconciled reconciled = pipeline.reconcile();
+        softly.assertThat(reconciled.exitCode()).as("reconciliation: %s", reconciled.report()).isZero();
         softly.assertAll();
     }
 

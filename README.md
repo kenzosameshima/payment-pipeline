@@ -5,8 +5,8 @@ duplicate messages, partial failures, participants that never answer, and broker
 through Kafka (Redpanda locally) using the transactional outbox, idempotent consumers, and an orchestrated saga
 with compensation and timeouts.
 
-> Status: work in progress. Milestones 1 to 4 are done (hardened base, transactional outbox, idempotent consumers,
-> order saga); see [docs/roadmap.md](docs/roadmap.md). Design decisions are in [docs/adr](docs/adr).
+> Status: work in progress. Milestones 1 to 5 are done (hardened base, transactional outbox, idempotent consumers,
+> order saga, failure injection); see [docs/roadmap.md](docs/roadmap.md). Design decisions are in [docs/adr](docs/adr).
 
 ## Architecture
 
@@ -50,6 +50,8 @@ the caller that made it, and so does an idempotency key. See [ADR 0004](docs/adr
 | `services/inventory-service` | Stock per SKU and all-or-nothing reservations for orders, driven by commands (own PostgreSQL) |
 | `services/ledger-service` | Consumes payment events and keeps settled totals per currency, exactly once, with bounded retries and a dead-letter topic (own PostgreSQL) |
 | `tools/reconciliation` | Compares orders, payments, the ledger and the payment provider, and reports every disagreement |
+| `tests/system` | Runs the real services together, kills services, the broker and a database, and checks that every service still tells the same story |
+| `contracts` | One example of every Kafka message, which producers and consumers are both tested against |
 | `docs/adr` | Architecture decision records |
 | `scripts/dev-token.sh` | Mints tokens for the local stack, with a key pair it makes on first use |
 | `docker-compose.yml` | The local stack: the four services, the payment provider simulator, their four PostgreSQL databases, Redpanda and Redpanda Console |
