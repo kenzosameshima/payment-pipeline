@@ -11,6 +11,11 @@ spring:
       hibernate:
         format_sql: true
     open-in-view: false
+  task:
+    scheduling:
+      pool:
+        # The default is one thread, so a relay waiting for the broker would hold up every other scheduled task.
+        size: 4
   flyway:
     enabled: true
     locations: classpath:db/migration
@@ -39,7 +44,7 @@ spring:
         delivery.timeout.ms: 10000
 
 payments:
-  # The largest amount an AuthorizePayment command can authorize; a larger one is declined.
+  # The largest amount that can be authorized, by command or over HTTP; a larger one is declined.
   # Quoted on purpose: unquoted, YAML reads 10000.00 as a float and the trailing zero is lost.
   authorization-limit: "10000.00"
   commands:
