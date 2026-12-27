@@ -8,11 +8,14 @@ WORKDIR /build
 # Maven needs the POM of every module the parent lists, even when only one is built.
 COPY pom.xml .
 COPY libs/messaging/pom.xml libs/messaging/pom.xml
+COPY services/provider-simulator/pom.xml services/provider-simulator/pom.xml
 COPY services/payment-service/pom.xml services/payment-service/pom.xml
 COPY services/ledger-service/pom.xml services/ledger-service/pom.xml
 COPY services/inventory-service/pom.xml services/inventory-service/pom.xml
 COPY services/order-service/pom.xml services/order-service/pom.xml
 COPY libs/messaging/src libs/messaging/src
+# A test dependency; skipping the tests still compiles them.
+COPY services/provider-simulator/src services/provider-simulator/src
 COPY services/payment-service/src services/payment-service/src
 # The Maven repository is a BuildKit cache mount: dependencies download once, and a slow or failed
 # download does not start over on the next build. (A separate dependency:go-offline step is not needed,
