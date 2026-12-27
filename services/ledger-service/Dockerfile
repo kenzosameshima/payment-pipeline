@@ -14,6 +14,8 @@ COPY services/payment-service/pom.xml services/payment-service/pom.xml
 COPY services/ledger-service/pom.xml services/ledger-service/pom.xml
 COPY services/inventory-service/pom.xml services/inventory-service/pom.xml
 COPY services/order-service/pom.xml services/order-service/pom.xml
+COPY tools/reconciliation/pom.xml tools/reconciliation/pom.xml
+COPY tests/system/pom.xml tests/system/pom.xml
 COPY libs/messaging/src libs/messaging/src
 COPY libs/http-security/src libs/http-security/src
 COPY services/ledger-service/src services/ledger-service/src

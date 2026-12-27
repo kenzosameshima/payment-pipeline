@@ -28,6 +28,11 @@ spring:
       auto-offset-reset: earliest
       # Offsets are committed by the listener container after each record is handled.
       enable-auto-commit: false
+      # A crashed instance keeps its partitions until its session runs out. The default, 45 s, is longer than the
+      # saga waits for an answer, so a crash cancelled orders that a restart would have finished.
+      heartbeat-interval: 3s
+      properties:
+        session.timeout.ms: 10000
     listener:
       ack-mode: record
     producer:
