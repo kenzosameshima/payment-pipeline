@@ -12,6 +12,7 @@ import com.example.orders.order.OrderService;
 import com.example.orders.order.OrderStatus;
 import com.example.orders.support.Events;
 import com.example.orders.support.PostgresTestConfig;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -24,6 +25,13 @@ import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -53,6 +61,9 @@ class OrderInterventionTest {
 
     @Autowired
     private InterventionRepository interventions;
+
+    @Autowired
+    private MeterRegistry registry;
 
     @Autowired
     private JdbcTemplate jdbc;
@@ -124,7 +135,135 @@ class OrderInterventionTest {
         assertThat(commandsAfter(waiting, sent)).isEmpty();
     }
 
-    // ---- the record ----------------------------------------------------------------------------------------------
+    // ---- resolve -------------------------------------------------------------------------------------------------
+
+    @Test
+    void anOrderWhoseSettlementAPersonHasCheckedCanBeConfirmedByHand() {
+        UUID orderId = settlementUnanswered();
+        int sent = commands(orderId).size();
+
+        saga.resolve(orderId, OrderStatus.CONFIRMED, "olga", "the provider shows it captured");
+
+        assertThat(order(orderId).status()).isEqualTo(OrderStatus.CONFIRMED);
+        assertThat(order(orderId).failureReason()).isNull();
+        assertThat(commandsAfter(orderId, sent)).as("it moves no money and no stock").isEmpty();
+        assertThat(interventions.findByOrder(orderId)).singleElement().satisfies(intervention -> {
+            assertThat(intervention.action()).isEqualTo(Intervention.Action.RESOLVE);
+            assertThat(intervention.statusAfter()).isEqualTo(OrderStatus.CONFIRMED);
+        });
+    }
+
+    @Test
+    void anOrderCancelledByHandGivesItsStockBackAndKeepsTheReason() {
+        for (UUID orderId : List.of(settlementUnanswered(), cancellationUnanswered())) {
+            String reason = order(orderId).failureReason();
+            int sent = commands(orderId).size();
+
+            saga.resolve(orderId, OrderStatus.CANCELLED, "olga", "the payment was voided at the provider");
+
+            assertThat(order(orderId).status()).isEqualTo(OrderStatus.CANCELLED);
+            assertThat(order(orderId).failureReason()).isEqualTo(reason);
+            assertThat(commandsAfter(orderId, sent)).containsExactly("ReleaseStock");
+        }
+    }
+
+    /** Undoing has begun, so the stock may be back on the shelf or the payment voided: confirming would promise both. */
+    @Test
+    void anOrderThatIsBeingUndoneCannotBeConfirmedByHand() {
+        UUID nothingConfirmed = cancellationUnanswered();
+        UUID stockReleased = cancellationUnanswered();
+        saga.on(Events.stockReleased(stockReleased));
+        UUID paymentVoided = cancellationUnanswered();
+        saga.on(Events.paymentVoided(paymentVoided));
+        UUID settledButUndone = authorized();
+        saga.on(Events.stockReserved(settledButUndone));
+        saga.on(Events.paymentSettlementRejected(settledButUndone, "refused"));
+        saga.on(Events.stockReleased(settledButUndone));
+        saga.on(Events.paymentVoidRejected(settledButUndone, "The payment is already SETTLED and cannot be voided"));
+
+        for (UUID orderId : List.of(nothingConfirmed, stockReleased, paymentVoided, settledButUndone)) {
+            assertThatThrownBy(() -> saga.resolve(orderId, OrderStatus.CONFIRMED, "olga", "looks fine"))
+                    .isInstanceOf(InterventionRefusedException.class).hasMessageContaining("being undone");
+            assertThat(order(orderId).status()).isEqualTo(OrderStatus.NEEDS_ATTENTION);
+            assertThat(interventions.findByOrder(orderId)).isEmpty();
+        }
+    }
+
+    @Test
+    void onlyAnOrderThatNeedsAttentionCanBeResolvedAndOnlyOnce() {
+        UUID waiting = authorized();
+        UUID resolved = settlementUnanswered();
+        saga.resolve(resolved, OrderStatus.CONFIRMED, "olga", "checked");
+
+        for (UUID orderId : List.of(waiting, resolved)) {
+            OrderStatus before = order(orderId).status();
+            assertThatThrownBy(() -> saga.resolve(orderId, OrderStatus.CANCELLED, "otto", "checked too"))
+                    .isInstanceOf(InterventionRefusedException.class).hasMessageContaining(before.name());
+            assertThat(order(orderId).status()).isEqualTo(before);
+        }
+    }
+
+    @Test
+    void lateAnswersDoNotChangeAnOrderResolvedByHand() {
+        UUID confirmed = settlementUnanswered();
+        saga.resolve(confirmed, OrderStatus.CONFIRMED, "olga", "checked");
+        UUID cancelled = settlementUnanswered();
+        saga.resolve(cancelled, OrderStatus.CANCELLED, "olga", "checked");
+        UUID cancelledWhileUndoing = cancellationUnanswered();
+        saga.resolve(cancelledWhileUndoing, OrderStatus.CANCELLED, "olga", "checked");
+
+        assertThat(List.of(confirmed, cancelled, cancelledWhileUndoing)).extracting(id -> order(id).status())
+                .containsExactly(OrderStatus.CONFIRMED, OrderStatus.CANCELLED, OrderStatus.CANCELLED);
+        for (UUID orderId : List.of(confirmed, cancelled, cancelledWhileUndoing)) {
+            Order before = order(orderId);
+            int sent = commands(orderId).size();
+            for (SagaEvent late : List.of(
+                    Events.paymentSettled(orderId, before.paymentId()),
+                    Events.paymentSettlementRejected(orderId, "refused"),
+                    Events.paymentVoided(orderId),
+                    Events.paymentVoidRejected(orderId, "refused"),
+                    Events.stockReserved(orderId),
+                    Events.stockReleased(orderId))) {
+                assertThat(saga.on(late)).as(late.type() + " in " + before.status()).isEqualTo(OrderSaga.Outcome.IGNORED_STALE);
+            }
+            assertThat(order(orderId)).usingRecursiveComparison().isEqualTo(before);
+            assertThat(commandsAfter(orderId, sent)).isEmpty();
+        }
+    }
+
+    // ---- at the same time ----------------------------------------------------------------------------------------
+
+    @Test
+    void twoOperatorsAtOnceTakeTurnsAndTheSecondIsRefused() throws Exception {
+        for (int round = 0; round < 8; round++) {
+            UUID orderId = settlementUnanswered();
+
+            List<Boolean> accepted = atOnce(
+                    () -> accepted(() -> saga.resolve(orderId, OrderStatus.CONFIRMED, "olga", "captured")),
+                    () -> accepted(() -> saga.resolve(orderId, OrderStatus.CANCELLED, "otto", "not captured")));
+
+            assertThat(accepted).as("round " + round).containsExactlyInAnyOrder(true, false);
+            assertThat(interventions.findByOrder(orderId)).singleElement()
+                    .extracting(Intervention::statusAfter).isEqualTo(order(orderId).status());
+        }
+    }
+
+    @Test
+    void anOperatorAndALateAnswerAtOnceTakeTurns() throws Exception {
+        for (int round = 0; round < 8; round++) {
+            UUID orderId = settlementUnanswered();
+            SagaEvent settled = Events.paymentSettled(orderId, order(orderId).paymentId());
+
+            List<Boolean> accepted = atOnce(
+                    () -> accepted(() -> saga.resolve(orderId, OrderStatus.CANCELLED, "olga", "not captured")),
+                    () -> saga.on(settled) == OrderSaga.Outcome.APPLIED);
+
+            assertThat(accepted).as("round " + round).containsExactlyInAnyOrder(true, false);
+            assertThat(order(orderId).status()).isEqualTo(accepted.getFirst() ? OrderStatus.CANCELLED : OrderStatus.CONFIRMED);
+        }
+    }
+
+    // ---- the record and the metrics ----------------------------------------------------------------------------------------------
 
     @Test
     void everyInterventionIsRecorded() {
@@ -153,6 +292,18 @@ class OrderInterventionTest {
 
         assertThat(order(orderId).status()).isEqualTo(OrderStatus.NEEDS_ATTENTION);
         assertThat(commandsAfter(orderId, sent)).isEmpty();
+    }
+
+    @Test
+    void onlyInterventionsThatHappenAreCountedAsTransitions() {
+        UUID confirmed = settlementUnanswered();
+        UUID refused = cancellationUnanswered();
+        double before = transitionsTo(OrderStatus.CONFIRMED);
+
+        saga.resolve(confirmed, OrderStatus.CONFIRMED, "olga", "checked");
+        assertThat(accepted(() -> saga.resolve(refused, OrderStatus.CONFIRMED, "olga", "checked"))).isFalse();
+
+        assertThat(transitionsTo(OrderStatus.CONFIRMED) - before).isEqualTo(1);
     }
 
     // ---- helpers ---------------------------------------------------------------------------------------------
@@ -190,8 +341,35 @@ class OrderInterventionTest {
         assertThat(order(orderId).status()).isEqualTo(OrderStatus.NEEDS_ATTENTION);
     }
 
+    private static boolean accepted(Runnable intervention) {
+        try {
+            intervention.run();
+            return true;
+        } catch (InterventionRefusedException ex) {
+            return false;
+        }
+    }
+
+    /** Releases both at the same instant to maximise contention. */
+    private static List<Boolean> atOnce(Callable<Boolean> first, Callable<Boolean> second) throws Exception {
+        CyclicBarrier start = new CyclicBarrier(2);
+        try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
+            List<Future<Boolean>> futures = Stream.of(first, second)
+                    .map(call -> pool.submit(() -> {
+                        start.await(10, TimeUnit.SECONDS);
+                        return call.call();
+                    }))
+                    .toList();
+            return List.of(futures.getFirst().get(60, TimeUnit.SECONDS), futures.getLast().get(60, TimeUnit.SECONDS));
+        }
+    }
+
     private void overdue(UUID orderId) {
         jdbc.update("UPDATE orders SET deadline_at = ? WHERE id = ? AND deadline_at IS NOT NULL", OffsetDateTime.now().minusSeconds(5), orderId);
+    }
+
+    private double transitionsTo(OrderStatus status) {
+        return registry.counter("orders.saga.transitions", "to", status.name()).count();
     }
 
     private Order order(UUID id) {

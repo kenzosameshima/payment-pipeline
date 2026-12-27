@@ -3,6 +3,7 @@ package com.example.orders.api;
 import com.example.httpsecurity.Caller;
 import com.example.orders.order.Intervention;
 import com.example.orders.order.OrderService;
+import com.example.orders.order.OrderStatus;
 import com.example.orders.saga.OrderSaga;
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -32,6 +33,13 @@ public class OrderOperatorController {
     @PostMapping("/{id}/retry")
     public OrderResponse retry(Caller caller, @PathVariable UUID id, @Valid @RequestBody RetryRequest request) {
         saga.retry(id, caller.subject(), request.note());
+        return orders.get(caller, id);
+    }
+
+    /** Closes the order by hand, after a person has checked what happened to its payment. It moves no money. */
+    @PostMapping("/{id}/resolve")
+    public OrderResponse resolve(Caller caller, @PathVariable UUID id, @Valid @RequestBody ResolveRequest request) {
+        saga.resolve(id, OrderStatus.valueOf(request.status()), caller.subject(), request.note());
         return orders.get(caller, id);
     }
 

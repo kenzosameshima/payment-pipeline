@@ -102,17 +102,63 @@ class OrderOperatorApiTest {
     @Test
     void anUnknownOrderIsNotFound() {
         assertThat(post(olga, UUID.randomUUID(), "retry", "{\"note\":\"n\"}").getStatusCode().value()).isEqualTo(404);
+        assertThat(post(olga, UUID.randomUUID(), "resolve", resolution("CANCELLED")).getStatusCode().value()).isEqualTo(404);
         assertThat(get(olga, UUID.randomUUID() + "/interventions").getStatusCode().value()).isEqualTo(404);
+    }
+
+    // ---- resolve -------------------------------------------------------------------------------------------------
+
+    @Test
+    void anOperatorClosesAnOrderEitherWay() {
+        for (String status : List.of("CONFIRMED", "CANCELLED")) {
+            UUID orderId = settlementUnanswered();
+
+            ResponseEntity<String> resolved = post(olga, orderId, "resolve", resolution(status));
+
+            assertThat(resolved.getStatusCode().value()).isEqualTo(200);
+            assertThat(JsonPath.<String>read(resolved.getBody(), "$.status")).isEqualTo(status);
+            String interventions = get(olga, orderId + "/interventions").getBody();
+            assertThat(JsonPath.<List<String>>read(interventions, "$[*].action")).containsExactly("RESOLVE");
+            assertThat(JsonPath.<List<String>>read(interventions, "$[*].statusAfter")).containsExactly(status);
+            assertThat(post(olga, orderId, "resolve", resolution(status)).getStatusCode().value()).as("once").isEqualTo(409);
+        }
+    }
+
+    @Test
+    void anOrderThatIsBeingUndoneIsNotConfirmedAndTheAnswerSaysWhy() {
+        UUID orderId = placed();
+        saga.on(Events.paymentAuthorized(orderId, UUID.randomUUID()));
+        saga.on(Events.stockReservationFailed(orderId, "Insufficient stock"));
+        saga.on(Events.paymentVoidRejected(orderId, "The payment is already SETTLED and cannot be voided"));
+
+        ResponseEntity<String> refused = post(olga, orderId, "resolve", resolution("CONFIRMED"));
+
+        assertThat(refused.getStatusCode().value()).isEqualTo(409);
+        assertThat(JsonPath.<String>read(refused.getBody(), "$.detail")).contains("being undone").contains("payment void");
+        assertThat(post(olga, orderId, "resolve", resolution("CANCELLED")).getStatusCode().value()).isEqualTo(200);
+    }
+
+    @Test
+    void aResolutionNeedsAFinalStatusAndANote() {
+        UUID orderId = settlementUnanswered();
+
+        for (String body : List.of(resolution("REJECTED"), resolution("confirmed"), "{\"status\":0,\"note\":\"n\"}", "{\"note\":\"n\"}",
+                "{\"status\":\"CONFIRMED\"}", "{\"status\":\"CONFIRMED\",\"note\":\" \"}",
+                "{\"status\":\"CONFIRMED\",\"note\":\"" + "n".repeat(501) + "\"}")) {
+            assertThat(post(olga, orderId, "resolve", body).getStatusCode().value()).as(body).isEqualTo(400);
+        }
+        assertThat(repository.findById(orderId).orElseThrow().status()).isEqualTo(OrderStatus.NEEDS_ATTENTION);
     }
 
     // ---- access --------------------------------------------------------------------------------------------------
 
     @Test
-    void onlyOperatorsMayRetryAndReadInterventions() {
+    void onlyOperatorsMayInterveneAndReadInterventions() {
         UUID orderId = settlementUnanswered();
 
         for (Map.Entry<TestRestTemplate, Integer> caller : Map.of(anonymous, 401, alice, 403).entrySet()) {
             assertThat(post(caller.getKey(), orderId, "retry", "{\"note\":\"mine\"}").getStatusCode().value()).isEqualTo(caller.getValue());
+            assertThat(post(caller.getKey(), orderId, "resolve", resolution("CONFIRMED")).getStatusCode().value()).isEqualTo(caller.getValue());
             assertThat(get(caller.getKey(), orderId + "/interventions").getStatusCode().value()).isEqualTo(caller.getValue());
         }
         assertThat(repository.findById(orderId).orElseThrow().status()).isEqualTo(OrderStatus.NEEDS_ATTENTION);
@@ -139,6 +185,10 @@ class OrderOperatorApiTest {
         Order stuck = repository.findById(orderId).orElseThrow();
         assertThat(stuck.status()).isEqualTo(OrderStatus.NEEDS_ATTENTION);
         return orderId;
+    }
+
+    private static String resolution(String status) {
+        return "{\"status\":\"" + status + "\",\"note\":\"checked with the provider\"}";
     }
 
     private static ResponseEntity<String> post(TestRestTemplate http, UUID orderId, String action, String body) {

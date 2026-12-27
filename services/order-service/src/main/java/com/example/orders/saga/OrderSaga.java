@@ -43,6 +43,9 @@ import java.util.UUID;
  * NEEDS_ATTENTION instead of being compensated blindly; the settlement may have happened and the answer been lost.
  * A late PaymentSettled still resolves such an order to CONFIRMED.
  *
+ * <b>Operators.</b> An order in NEEDS_ATTENTION can be retried (back to CANCELLING if a compensation is pending, else to
+ * AWAITING_SETTLEMENT) or closed by hand (CONFIRMED or CANCELLED). Each intervention is recorded.
+ *
  * <b>The right payment.</b> An authorization for another amount or currency than the order's is voided, and a
  * settlement of another payment or amount goes to NEEDS_ATTENTION: neither ever confirms the order.
  *
@@ -295,6 +298,37 @@ public class OrderSaga {
             commands.settlePayment(order);
         }
         saveIntervention(order, Intervention.Action.RETRY, operator, note, now);
+    }
+
+    /**
+     * Closes the order as CONFIRMED or CANCELLED because a person has checked what happened. It moves no money: whatever
+     * was wrong with the payment has to be put right first. A closed order ignores every later answer.
+     *
+     * CONFIRMED is refused while a compensation is pending. An order needs attention with none pending only if its undoing
+     * never began (once all are confirmed it is CANCELLED), so its stock is still held and its payment was not voided.
+     *
+     * CANCELLED releases the stock, held or not. Nobody waits for the answer, because a
+     * release cannot be refused.
+     *
+     * @throws InterventionRefusedException if the order does not need attention, or cannot be confirmed
+     */
+    @Transactional
+    public void resolve(UUID orderId, OrderStatus status, String operator, String note) {
+        OffsetDateTime now = MessagingTime.now();
+        Order order = lockForIntervention(orderId);
+        switch (status) {
+            case CONFIRMED -> {
+                if (compensationPending(order)) {
+                    throw new InterventionRefusedException("The order cannot be confirmed: it is being undone and its stock or payment may be gone. Still pending: "
+                            + pending(order));
+                }
+                order.setFailureReason(null);
+            }
+            case CANCELLED -> commands.releaseStock(order);
+            default -> throw new IllegalArgumentException("An order cannot be resolved as " + status);
+        }
+        finish(order, status);
+        saveIntervention(order, Intervention.Action.RESOLVE, operator, note, now);
     }
 
     /** The lock is what makes two operators, or an operator and a late event, take turns: the second sees what the first did. */
