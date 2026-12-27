@@ -59,4 +59,30 @@ public class LedgerRepository {
                 .query(Balance.class)
                 .list();
     }
+
+    /** The entries after this payment id (null for the first ones), ordered by it. */
+    public List<LedgerEntry> entriesAfter(UUID after, int limit) {
+        JdbcClient.StatementSpec query = jdbc.sql("SELECT payment_id, amount, currency, recorded_at FROM ledger_entries "
+                        + (after == null ? "" : "WHERE payment_id > :after ")
+                        + "ORDER BY payment_id LIMIT :limit")
+                .param("limit", limit);
+        return (after == null ? query : query.param("after", after)).query(LedgerEntry.class).list();
+    }
+
+    /**
+     * One statement on purpose: it reads the balances and the entries in one snapshot, so a settlement that commits
+     * meanwhile is in both or in neither. Read one after the other, they would differ whenever the ledger is busy.
+     */
+    public List<BalanceCheck> checkBalances() {
+        return jdbc.sql("""
+                        SELECT currency, COALESCE(b.total, 0) AS total, COALESCE(b.entries, 0) AS entries,
+                               COALESCE(e.total, 0) AS entries_total, COALESCE(e.entries, 0) AS entries_count
+                        FROM balances b
+                        FULL JOIN (SELECT currency, sum(amount) AS total, count(*) AS entries
+                                   FROM ledger_entries GROUP BY currency) e USING (currency)
+                        ORDER BY currency
+                        """)
+                .query(BalanceCheck.class)
+                .list();
+    }
 }

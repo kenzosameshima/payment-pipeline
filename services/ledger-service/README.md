@@ -18,9 +18,17 @@ curl -H "Authorization: Bearer $TOKEN" localhost:8081/api/v1/ledger/balances
 # [{"currency":"USD","total":120.7500,"entries":2},{"currency":"EUR","total":9.0000,"entries":1}]
 ```
 
+| Request | |
+|---|---|
+| `GET /api/v1/ledger/balances` | The settled total and the number of payments per currency |
+| `GET /api/v1/ledger/entries?after=<paymentId>&limit=<1..500>` | The entries `{"paymentId","amount","currency","recordedAt"}`, ordered by payment id, strictly after the given one; an empty array is the end. `limit` is 500 if left out |
+| `GET /api/v1/ledger/balances/check` | Each balance (`total`, `entries`) next to what its entries add up to (`entriesTotal`, `entriesCount`), read in one database snapshot, so the two can be compared while settlements arrive. It adds up all entries |
+
+The last two are for [reconciliation](../../tools/reconciliation/README.md); their amounts are strings.
+
 ## Access
 
-Reading the balances needs a token with the scope `ledger:read`. Without a token the answer is `401`, without the scope
+Every route above needs a token with the scope `ledger:read`. Without a token the answer is `401`, without the scope
 `403`, and the same goes for any route that has no rule. Tokens, their configuration and the rules for health and metrics
 are described in the [http-security library](../../libs/http-security/README.md); the reasons are in
 [ADR 0004](../../docs/adr/0004-http-authentication.md).
@@ -83,4 +91,5 @@ docker compose up --build ledger-service     # also starts its database and Redp
 | `LedgerServiceTest` | Real PostgreSQL: duplicate counted once, 20 concurrent deliveries apply once, 30 concurrent settlements lose no update, a failure after the claim releases it, purge |
 | `LedgerConsumerKafkaTest` | Real PostgreSQL and Redpanda: applied, duplicate once, retried then applied once, dead-lettered after the retries while later events flow and the offset is committed, malformed dead-lettered without a retry |
 | `LedgerAccessTest` | Real PostgreSQL over HTTP: who may read the balances and the metrics, a route without a rule, no start without a key |
+| `LedgerExportTest` | Real PostgreSQL over HTTP: the entries in pages, each balance next to its entries, access and refused parameters |
 | `LedgerReplayTest` | Rewinds the consumer group to offset 0 so every event is redelivered, and shows nothing changes |
