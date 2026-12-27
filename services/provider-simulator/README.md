@@ -13,6 +13,7 @@ docker compose up --build provider-simulator     # http://localhost:8090
 | `POST /v1/captures` `{"paymentId"}` | Takes the held amount |
 | `POST /v1/voids` `{"paymentId"}` | Releases the hold; refused if it was captured |
 | `GET /v1/payments/{paymentId}` | What the provider holds, and how many times it did each thing |
+| `GET /v1/payments?after=<id>&limit=<1..500>` | The same for all payments, ordered by id as text, strictly after the given one; an empty array is the end. For [reconciliation](../../tools/reconciliation/README.md) |
 | `POST /simulator/faults` `{"fault","count"}` | Makes the next requests to `/v1` fail |
 
 Every `POST` to `/v1` needs an `Idempotency-Key`. The same key returns the same answer; with a different body it is a `422`.

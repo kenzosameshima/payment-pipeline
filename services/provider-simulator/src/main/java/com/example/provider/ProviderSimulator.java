@@ -10,11 +10,15 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.math.BigDecimal;
 import java.net.InetSocketAddress;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -28,6 +32,7 @@ import java.util.concurrent.Executors;
  * POST /v1/captures        {"paymentId"}
  * POST /v1/voids           {"paymentId"}
  * GET  /v1/payments/{id}   what the provider holds, and how many times it did each thing
+ * GET  /v1/payments?after=&limit=   the same for all payments, in pages ordered by id
  * POST /simulator/faults   {"fault": "LOSE_RESPONSE", "count": 1}   for the next requests to /v1
  * GET  /health
  * </pre>
@@ -37,6 +42,7 @@ import java.util.concurrent.Executors;
 public final class ProviderSimulator implements AutoCloseable {
 
     private static final BigDecimal REFUSED_AMOUNT = new BigDecimal("402");
+    private static final int MAX_PAGE = 500;
 
     private static final class Held {
         String status = "NONE";
@@ -58,7 +64,7 @@ public final class ProviderSimulator implements AutoCloseable {
     private final ExecutorService threads = Executors.newVirtualThreadPerTaskExecutor();
 
     // All guarded by this.
-    private final Map<String, Held> payments = new HashMap<>();
+    private final TreeMap<String, Held> payments = new TreeMap<>();
     private final Map<String, Remembered> answers = new HashMap<>();
     private final Deque<Fault> faults = new ArrayDeque<>();
 
@@ -85,7 +91,7 @@ public final class ProviderSimulator implements AutoCloseable {
 
     /** The next requests go wrong, one fault each, in this order. */
     public synchronized void failNext(Fault... next) {
-        faults.addAll(java.util.List.of(next));
+        faults.addAll(List.of(next));
     }
 
     @Override
@@ -119,6 +125,10 @@ public final class ProviderSimulator implements AutoCloseable {
         }
         if (route.startsWith("GET /v1/payments/")) {
             return payment(route.substring("GET /v1/payments/".length()));
+        }
+        if (route.equals("GET /v1/payments")) {
+            Map<String, String> query = query(exchange.getRequestURI().getRawQuery());
+            return page(query.getOrDefault("after", ""), Integer.parseInt(query.getOrDefault("limit", String.valueOf(MAX_PAGE))));
         }
         JsonNode request = json.readTree(exchange.getRequestBody());
         return switch (route) {
@@ -207,9 +217,30 @@ public final class ProviderSimulator implements AutoCloseable {
 
     private synchronized Answer payment(String paymentId) {
         Held held = payments.get(paymentId);
-        if (held == null) {
-            return error(404, "No such payment");
+        return held == null ? error(404, "No such payment") : new Answer(200, describe(paymentId, held));
+    }
+
+    /** The payments after this id, which need not exist. An empty page is the end. */
+    private synchronized Answer page(String after, int limit) {
+        if (limit < 1 || limit > MAX_PAGE) {
+            return error(400, "limit must be between 1 and " + MAX_PAGE);
         }
+        return new Answer(200, payments.tailMap(after, false).entrySet().stream()
+                .limit(limit)
+                .map(entry -> describe(entry.getKey(), entry.getValue()))
+                .toList());
+    }
+
+    private static Map<String, String> query(String raw) {
+        Map<String, String> query = new HashMap<>();
+        for (String parameter : raw == null ? new String[0] : raw.split("&")) {
+            String[] parts = parameter.split("=", 2);
+            query.put(parts[0], parts.length == 1 ? "" : URLDecoder.decode(parts[1], StandardCharsets.UTF_8));
+        }
+        return query;
+    }
+
+    private static Map<String, Object> describe(String paymentId, Held held) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("paymentId", paymentId);
         body.put("status", held.status);
@@ -218,7 +249,7 @@ public final class ProviderSimulator implements AutoCloseable {
         body.put("authorizations", held.authorizations);
         body.put("captures", held.captures);
         body.put("voids", held.voids);
-        return new Answer(200, body);
+        return body;
     }
 
     private static Answer approved() {

@@ -3,6 +3,7 @@ package com.example.orders.order;
 import com.example.httpsecurity.Caller;
 import com.example.messaging.MessagingTime;
 import com.example.orders.api.CreateOrderRequest;
+import com.example.orders.api.OrderExportRow;
 import com.example.orders.api.OrderResponse;
 import com.example.orders.saga.SagaCommands;
 import com.example.orders.saga.SagaMetrics;
@@ -34,12 +35,18 @@ public class OrderService {
     private static final int MAX_QUANTITY = 1_000_000;
 
     private final OrderRepository orders;
+    private final InterventionRepository interventions;
     private final SagaCommands commands;
     private final SagaProperties properties;
     private final SagaMetrics metrics;
 
-    public OrderService(OrderRepository orders, SagaCommands commands, SagaProperties properties, SagaMetrics metrics) {
+    public OrderService(OrderRepository orders,
+                        InterventionRepository interventions,
+                        SagaCommands commands,
+                        SagaProperties properties,
+                        SagaMetrics metrics) {
         this.orders = orders;
+        this.interventions = interventions;
         this.commands = commands;
         this.properties = properties;
         this.metrics = metrics;
@@ -104,6 +111,21 @@ public class OrderService {
         return found.stream()
                 .map(order -> OrderResponse.of(order, items.getOrDefault(order.id(), List.of())))
                 .toList();
+    }
+
+    /** At most {@code limit} orders by id, strictly after the given one, or from the first if it is null. */
+    @Transactional(readOnly = true)
+    public List<OrderExportRow> export(UUID after, int limit) {
+        return orders.findAfter(after, limit).stream().map(OrderExportRow::of).toList();
+    }
+
+    /** What operators did to the order, oldest first. */
+    @Transactional(readOnly = true)
+    public List<Intervention> interventions(UUID id) {
+        if (orders.findById(id).isEmpty()) {
+            throw new OrderNotFoundException(id);
+        }
+        return interventions.findByOrder(id);
     }
 
     /** One line per SKU, sorted: the lines of a repeated SKU are added up, so what is stored is what is sent to inventory. */

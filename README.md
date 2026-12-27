@@ -49,6 +49,7 @@ the caller that made it, and so does an idempotency key. See [ADR 0004](docs/adr
 | `services/provider-simulator` | Stands in for an external payment provider, with faults on demand; development and tests only |
 | `services/inventory-service` | Stock per SKU and all-or-nothing reservations for orders, driven by commands (own PostgreSQL) |
 | `services/ledger-service` | Consumes payment events and keeps settled totals per currency, exactly once, with bounded retries and a dead-letter topic (own PostgreSQL) |
+| `tools/reconciliation` | Compares orders, payments, the ledger and the payment provider, and reports every disagreement |
 | `docs/adr` | Architecture decision records |
 | `scripts/dev-token.sh` | Mints tokens for the local stack, with a key pair it makes on first use |
 | `docker-compose.yml` | The local stack: the four services, the payment provider simulator, their four PostgreSQL databases, Redpanda and Redpanda Console |
@@ -101,4 +102,4 @@ curl -H "Authorization: Bearer $OLGA" localhost:8083/actuator/prometheus       #
 Each service has its own README: [order](services/order-service/README.md),
 [payment](services/payment-service/README.md), [inventory](services/inventory-service/README.md),
 [ledger](services/ledger-service/README.md), [provider simulator](services/provider-simulator/README.md),
-[messaging library](libs/messaging/README.md), [HTTP security library](libs/http-security/README.md).
+[reconciliation tool](tools/reconciliation/README.md), [messaging library](libs/messaging/README.md), [HTTP security library](libs/http-security/README.md).
