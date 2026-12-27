@@ -208,6 +208,10 @@ final class Comparison {
                 report(Code.CAPTURED_MORE_THAN_ONCE, payment == null ? null : payment.orderId(), held.paymentId(),
                         "The provider captured the payment " + held.captures() + " times.", changed(payment));
             }
+            if (held.refunds() > 1) {
+                report(Code.REFUNDED_MORE_THAN_ONCE, payment == null ? null : payment.orderId(), held.paymentId(),
+                        "The provider refunded the payment " + held.refunds() + " times.", changed(payment));
+            }
         }
         for (Payment payment : snapshot.payments()) {
             checkMoneyAtProvider(payment, heldByPayment.get(payment.id()));
@@ -219,7 +223,14 @@ final class Comparison {
         String butThere = held == null ? ", but the provider does not know it." : ", but the provider has it as " + there + ".";
         String here = "The payment is " + payment.status();
 
-        if (payment.status() == PaymentStatus.SETTLED && there != ProviderStatus.CAPTURED) {
+        // Refunds come first: money that was, or should have been, given back is not merely captured or not.
+        if (payment.status() == PaymentStatus.REFUNDED && there != ProviderStatus.REFUNDED) {
+            reportPayment(Code.NOT_REFUNDED_AT_PROVIDER, payment, here + butThere);
+        } else if (payment.status() == PaymentStatus.REFUNDED && held.refunds() == 0) {
+            reportPayment(Code.NOT_REFUNDED_AT_PROVIDER, payment, here + ", but the provider never refunded it.");
+        } else if (payment.status() != PaymentStatus.REFUNDED && there == ProviderStatus.REFUNDED) {
+            reportPayment(Code.REFUNDED_ONLY_AT_PROVIDER, payment, here + butThere);
+        } else if (payment.status() == PaymentStatus.SETTLED && there != ProviderStatus.CAPTURED) {
             reportPayment(Code.SETTLED_NOT_CAPTURED, payment, here + butThere);
         } else if (payment.status() != PaymentStatus.SETTLED && there == ProviderStatus.CAPTURED) {
             reportPayment(Code.CAPTURED_NOT_SETTLED, payment, here + butThere);
@@ -227,6 +238,8 @@ final class Comparison {
             reportPayment(Code.NOT_HELD_AT_PROVIDER, payment, here + butThere);
         } else if (payment.status() != PaymentStatus.AUTHORIZED && there == ProviderStatus.AUTHORIZED) {
             reportPayment(Code.STILL_HELD_AT_PROVIDER, payment, here + butThere);
+        } else if (payment.status().wasSettled() && held.captures() == 0) {
+            reportPayment(Code.SETTLED_NOT_CAPTURED, payment, here + ", but the provider never captured it.");
         }
         if (held != null && held.money() != null && !held.money().isSameAs(payment.money())) {
             reportPayment(Code.PROVIDER_AMOUNT_MISMATCH, payment, "The payment is for " + payment.money() + ", but the provider has it as " + held.money() + ".");

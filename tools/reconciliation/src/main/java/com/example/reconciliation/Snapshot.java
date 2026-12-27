@@ -27,7 +27,7 @@ record Snapshot(List<Order> orders, List<Payment> payments, List<LedgerEntry> en
     enum ProviderStatus {
         /** The provider has heard of the payment and never held anything for it, because it refused. */
         NONE,
-        AUTHORIZED, CAPTURED, VOIDED
+        AUTHORIZED, CAPTURED, REFUNDED, VOIDED
     }
 
     record Money(BigDecimal amount, String currency) {
@@ -64,6 +64,6 @@ record Snapshot(List<Order> orders, List<Payment> payments, List<LedgerEntry> en
     }
 
     /** @param money null if the provider never held anything */
-    record ProviderPayment(String paymentId, ProviderStatus status, Money money, long captures) {
+    record ProviderPayment(String paymentId, ProviderStatus status, Money money, long captures, long refunds) {
     }
 }

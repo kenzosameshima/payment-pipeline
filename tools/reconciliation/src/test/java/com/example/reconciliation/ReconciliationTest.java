@@ -180,6 +180,22 @@ class ReconciliationTest {
         assertThat(errors()).contains(ENTRIES).contains("refundedAmount");
     }
 
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "\"refunds\":0         | \"refunded\":0",
+            "\"refunds\":0         | \"refunds\":null",
+            "\"refunds\":0         | \"refunds\":\"0\"",
+            "\"refunds\":0         | \"refunds\":0.5",
+            "\"amount\":\"10.00\"  | \"amount\":null"})
+    void aRefundTheProviderDoesNotDescribeIsTwo(String field, String broken) {
+        String held = held("P1", "REFUNDED", 1);
+        assertThat(held).contains(field);
+        sources.put(PROVIDER, "P1", held.replace(field, broken));
+
+        assertThat(run()).isEqualTo(2);
+        assertThat(errors()).contains(PROVIDER).contains(field.substring(1, field.indexOf('"', 1)));
+    }
+
     @Test
     void aSourceThatRepeatsItselfDoesNotKeepItBusyForEver() {
         sources.answer(PAYMENTS, 200, "[" + payment("P1", null, "CREATED", LONG_AGO) + "]");
@@ -328,7 +344,7 @@ class ReconciliationTest {
 
     private static String held(String paymentId, String status, int captures) {
         return "{\"paymentId\":\"" + paymentId + "\",\"status\":\"" + status
-                + "\",\"amount\":\"10.00\",\"currency\":\"USD\",\"authorizations\":1,\"captures\":" + captures + ",\"voids\":0}";
+                + "\",\"amount\":\"10.00\",\"currency\":\"USD\",\"authorizations\":1,\"captures\":" + captures + ",\"refunds\":0,\"voids\":0}";
     }
 
     private static String quoted(String text) {

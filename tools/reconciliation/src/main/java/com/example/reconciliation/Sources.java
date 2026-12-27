@@ -99,9 +99,9 @@ final class Sources implements AutoCloseable {
 
     private static ProviderPayment providerPayment(JsonNode node) {
         ProviderStatus status = oneOf(ProviderStatus.class, node);
-        boolean holdsMoney = status == ProviderStatus.AUTHORIZED || status == ProviderStatus.CAPTURED;
-        Money money = !holdsMoney && textOrNull(node, "amount") == null ? null : money(node);
-        return new ProviderPayment(text(node, "paymentId"), status, money, count(node, "captures"));
+        boolean needsAmount = status == ProviderStatus.AUTHORIZED || status == ProviderStatus.CAPTURED || status == ProviderStatus.REFUNDED;
+        Money money = !needsAmount && textOrNull(node, "amount") == null ? null : money(node);
+        return new ProviderPayment(text(node, "paymentId"), status, money, count(node, "captures"), count(node, "refunds"));
     }
 
     // ---- fields ------------------------------------------------------------------------------------------------------
