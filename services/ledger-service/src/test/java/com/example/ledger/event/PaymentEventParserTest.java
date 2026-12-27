@@ -50,6 +50,22 @@ class PaymentEventParserTest {
     }
 
     @Test
+    void acceptsAVoidForAnOrderThatNeverHadAPayment() {
+        String voided = """
+                {"eventId":"%s","eventType":"PaymentVoided","occurredAt":"2026-10-04T14:09:57Z","orderId":"%s","status":"VOIDED"}"""
+                .formatted(eventId, UUID.randomUUID());
+
+        assertThat(parser.parse(voided).isSettlement()).isFalse();
+    }
+
+    @Test
+    void rejectsASettlementThatDoesNotSayWhichPayment() {
+        String body = Events.settledJson(eventId, paymentId, "10", "USD").replace("\"paymentId\":\"" + paymentId + "\",", "");
+
+        assertThatThrownBy(() -> parser.parse(body)).isInstanceOf(MalformedEventException.class).hasMessageContaining("paymentId");
+    }
+
+    @Test
     void rejectsAMessageThatIsNotJson() {
         assertThatThrownBy(() -> parser.parse("this is not json"))
                 .isInstanceOf(MalformedEventException.class)
