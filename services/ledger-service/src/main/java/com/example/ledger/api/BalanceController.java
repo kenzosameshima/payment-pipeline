@@ -12,15 +12,26 @@ import java.util.List;
 @RequestMapping("/api/v1/ledger")
 public class BalanceController {
 
+    public record AccountView(String currency, String account, String balance) {
+    }
+
     private final LedgerRepository repository;
 
     public BalanceController(LedgerRepository repository) {
         this.repository = repository;
     }
 
-    /** Settled total and payment count per currency. */
+    /** What the provider owes us per currency, and the number of journal entries: today the settled total and payment count. */
     @GetMapping("/balances")
     public List<Balance> balances() {
         return repository.balances();
+    }
+
+    /** What every account holds per currency, added up from all postings. Debits are positive, credits negative. */
+    @GetMapping("/accounts")
+    public List<AccountView> accounts() {
+        return repository.accountBalances().stream()
+                .map(account -> new AccountView(account.currency(), account.account(), account.balance().toPlainString()))
+                .toList();
     }
 }

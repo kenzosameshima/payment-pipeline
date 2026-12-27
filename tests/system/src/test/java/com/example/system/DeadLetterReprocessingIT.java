@@ -59,6 +59,6 @@ class DeadLetterReprocessingIT {
     }
 
     private static void rename(Pipeline pipeline, String from, String to) {
-        pipeline.ledgerDatabase().sql().sql("ALTER TABLE ledger_entries RENAME COLUMN " + from + " TO " + to).update();
+        pipeline.ledgerDatabase().sql().sql("ALTER TABLE journal_entries RENAME COLUMN " + from + " TO " + to).update();
     }
 }

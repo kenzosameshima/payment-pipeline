@@ -48,7 +48,7 @@ the caller that made it, and so does an idempotency key. See [ADR 0004](docs/adr
 | `services/payment-service` | Payment creation, authorization, settlement, declining and voiding; an HTTP API and a command consumer; publishes payment events (own PostgreSQL) |
 | `services/provider-simulator` | Stands in for an external payment provider, with faults on demand; development and tests only |
 | `services/inventory-service` | Stock per SKU and all-or-nothing reservations for orders, driven by commands (own PostgreSQL) |
-| `services/ledger-service` | Consumes payment events and keeps settled totals per currency, exactly once, with bounded retries and a dead-letter topic (own PostgreSQL) |
+| `services/ledger-service` | Consumes payment events and records settlements in an immutable double-entry journal, exactly once, with bounded retries and a dead-letter topic (own PostgreSQL) |
 | `tools/reconciliation` | Compares orders, payments, the ledger and the payment provider, and reports every disagreement |
 | `tests/system` | Runs the real services together, kills services, the broker and a database, and checks that every service still tells the same story |
 | `contracts` | One example of every Kafka message, which producers and consumers are both tested against |

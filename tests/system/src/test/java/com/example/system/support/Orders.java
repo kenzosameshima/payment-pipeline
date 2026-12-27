@@ -170,7 +170,10 @@ public final class Orders {
 
     private void checkLedgerTotals(SoftAssertions softly) {
         Map<String, List<BigDecimal>> entries = new TreeMap<>();
-        pipeline.ledgerDatabase().sql().sql("SELECT currency, sum(amount) AS total, count(*) AS entries FROM ledger_entries GROUP BY currency")
+        pipeline.ledgerDatabase().sql().sql("""
+                        SELECT e.currency, sum(amount) AS total, count(*) AS entries
+                        FROM journal_entries e JOIN journal_postings p ON p.entry_id = e.id AND account = 'PROVIDER_RECEIVABLE'
+                        GROUP BY e.currency""")
                 .query((rs, row) -> entries.put(rs.getString("currency"), List.of(rs.getBigDecimal("total"), rs.getBigDecimal("entries"))))
                 .list();
         Map<String, List<BigDecimal>> balances = new TreeMap<>();
@@ -187,13 +190,16 @@ public final class Orders {
     }
 
     public long ledgerEntryCount(String id) {
-        return pipeline.ledgerDatabase().sql().sql("SELECT count(*) FROM ledger_entries WHERE merchant_reference = :id")
+        return pipeline.ledgerDatabase().sql().sql("SELECT count(*) FROM journal_entries WHERE merchant_reference = :id")
                 .param("id", id).query(Long.class).single();
     }
 
     /** Looked up by the order, not by its payment, so that a second payment for it would show. */
     private List<Map<String, Object>> ledgerEntries(Placed order) {
-        return pipeline.ledgerDatabase().sql().sql("SELECT payment_id::text AS payment_id, amount FROM ledger_entries WHERE merchant_reference = :id")
+        return pipeline.ledgerDatabase().sql().sql("""
+                        SELECT payment_id::text AS payment_id, amount
+                        FROM journal_entries e JOIN journal_postings p ON p.entry_id = e.id AND account = 'PROVIDER_RECEIVABLE'
+                        WHERE merchant_reference = :id""")
                 .param("id", order.id()).query().listOfRows().stream().map(Orders::plain).toList();
     }
 

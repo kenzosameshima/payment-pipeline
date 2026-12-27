@@ -13,6 +13,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
 
+import java.math.BigDecimal;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -25,13 +26,14 @@ import java.util.concurrent.Future;
 import static com.example.httpsecurity.test.TestTokens.as;
 import static org.assertj.core.api.Assertions.assertThat;
 
-/** What reconciliation reads from the ledger, over real HTTP and against a real PostgreSQL. */
+/** What reconciliation and auditors read from the ledger, over real HTTP and against a real PostgreSQL. */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = "spring.kafka.listener.auto-startup=false")
 @Import(PostgresTestConfig.class)
 class LedgerExportTest {
 
     private static final String ENTRIES = "/api/v1/ledger/entries";
     private static final String CHECK = "/api/v1/ledger/balances/check";
+    private static final String ACCOUNTS = "/api/v1/ledger/accounts";
 
     @Autowired
     private TestRestTemplate anonymous;
@@ -44,15 +46,21 @@ class LedgerExportTest {
 
     private TestRestTemplate auditor;
 
+    /** The journal refuses to be emptied, so this does what only the owner of its tables can. */
     @BeforeEach
     void emptyLedger() {
-        jdbc.execute("TRUNCATE ledger_entries, balances");
+        jdbc.execute("""
+                ALTER TABLE journal_entries DISABLE TRIGGER USER;
+                ALTER TABLE journal_postings DISABLE TRIGGER USER;
+                TRUNCATE journal_entries, journal_postings, balances;
+                ALTER TABLE journal_entries ENABLE TRIGGER USER;
+                ALTER TABLE journal_postings ENABLE TRIGGER USER""");
         auditor = as(anonymous, "auditor", "ledger:read");
     }
 
     @Test
-    void bothNeedTheScopeToReadTheLedger() {
-        for (String path : List.of(ENTRIES, CHECK)) {
+    void allNeedTheScopeToReadTheLedger() {
+        for (String path : List.of(ENTRIES, CHECK, ACCOUNTS)) {
             assertThat(status(anonymous, path)).as(path).isEqualTo(401);
             assertThat(status(as(anonymous, "alice", "orders:operate", "payments:operate"), path)).as(path).isEqualTo(403);
             assertThat(status(auditor, path)).as(path).isEqualTo(200);
@@ -70,7 +78,7 @@ class LedgerExportTest {
                 .containsEntry("amount", "125.5000")
                 .containsEntry("currency", "USD");
         assertThat(OffsetDateTime.parse((String) entry.get("recordedAt")))
-                .isEqualTo(jdbc.queryForObject("SELECT recorded_at FROM ledger_entries", OffsetDateTime.class));
+                .isEqualTo(jdbc.queryForObject("SELECT recorded_at FROM journal_entries", OffsetDateTime.class));
     }
 
     @Test
@@ -78,7 +86,7 @@ class LedgerExportTest {
         for (int i = 0; i < 5; i++) {
             settle("10", "USD");
         }
-        List<String> expected = jdbc.queryForList("SELECT payment_id::text FROM ledger_entries ORDER BY payment_id", String.class);
+        List<String> expected = jdbc.queryForList("SELECT payment_id::text FROM journal_entries ORDER BY payment_id", String.class);
 
         List<String> read = new ArrayList<>();
         List<Map<String, Object>> page = read(ENTRIES + "?limit=2");
@@ -123,6 +131,42 @@ class LedgerExportTest {
     }
 
     @Test
+    void showsTheBalanceOfEveryAccountPerCurrency() {
+        settle("10.25", "USD");
+        settle("20", "USD");
+        settle("7", "EUR");
+
+        assertThat(read(ACCOUNTS)).containsExactly(
+                Map.of("currency", "EUR", "account", "PROVIDER_RECEIVABLE", "balance", "7.0000"),
+                Map.of("currency", "EUR", "account", "SALES", "balance", "-7.0000"),
+                Map.of("currency", "USD", "account", "PROVIDER_RECEIVABLE", "balance", "30.2500"),
+                Map.of("currency", "USD", "account", "SALES", "balance", "-30.2500"));
+    }
+
+    /** Nothing writes refunds yet. The journal has a place for them, and the settled payments stay as they are. */
+    @Test
+    void aRefundWouldChangeTheAccountsButNotTheSettledPayments() {
+        UUID paymentId = settle("30", "USD");
+        jdbc.update("""
+                WITH refund AS (
+                    INSERT INTO journal_entries (payment_id, kind, event_id, merchant_reference, currency, occurred_at, recorded_at)
+                    VALUES (?, 'REFUND', ?, 'ORDER-1', 'USD', now(), now()) RETURNING id)
+                INSERT INTO journal_postings (entry_id, account, amount, currency)
+                SELECT id, 'REFUNDS', 12.5, 'USD' FROM refund UNION ALL SELECT id, 'PROVIDER_RECEIVABLE', -12.5, 'USD' FROM refund""",
+                paymentId, UUID.randomUUID());
+        jdbc.update("UPDATE balances SET total = total - 12.5, entries = entries + 1");
+
+        assertThat(read(ENTRIES)).singleElement().satisfies(entry ->
+                assertThat(entry).containsEntry("paymentId", paymentId.toString()).containsEntry("amount", "30.0000"));
+        assertThat(read(ACCOUNTS)).containsExactly(
+                Map.of("currency", "USD", "account", "PROVIDER_RECEIVABLE", "balance", "17.5000"),
+                Map.of("currency", "USD", "account", "REFUNDS", "balance", "12.5000"),
+                Map.of("currency", "USD", "account", "SALES", "balance", "-30.0000"));
+        assertThat(read(CHECK)).containsExactly(
+                Map.of("currency", "USD", "total", "17.5000", "entries", 2, "entriesTotal", "17.5000", "entriesCount", 2));
+    }
+
+    @Test
     void aBalanceAgreesWithItsEntriesWhileSettlementsArrive() throws Exception {
         settle("1", "USD");
         try (ExecutorService settling = Executors.newSingleThreadExecutor()) {
@@ -135,6 +179,8 @@ class LedgerExportTest {
                 Map<String, Object> usd = read(CHECK).getFirst();
                 assertThat(usd.get("entriesTotal")).isEqualTo(usd.get("total"));
                 assertThat(usd.get("entriesCount")).isEqualTo(usd.get("entries"));
+                assertThat(read(ACCOUNTS).stream().map(account -> new BigDecimal((String) account.get("balance")))
+                        .reduce(BigDecimal.ZERO, BigDecimal::add)).as("the sum of all accounts").isZero();
             } while (!settlements.isDone());
             settlements.get();
         }

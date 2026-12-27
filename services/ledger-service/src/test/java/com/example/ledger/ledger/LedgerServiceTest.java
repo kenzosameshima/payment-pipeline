@@ -5,6 +5,7 @@ import com.example.ledger.ledger.LedgerService.Outcome;
 import com.example.ledger.support.Events;
 import com.example.ledger.support.PostgresTestConfig;
 import com.example.messaging.consumer.ProcessedMessages;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -15,12 +16,14 @@ import java.math.BigDecimal;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -44,6 +47,18 @@ class LedgerServiceTest {
 
     @Autowired
     private JdbcTemplate jdbc;
+
+    /** Whatever a test did, also at the same time or in vain: the books balance, and the totals are those of the journal. */
+    @AfterEach
+    void theBooksBalance() {
+        Map<String, BigDecimal> sums = repository.accountBalances().stream()
+                .collect(Collectors.toMap(AccountBalance::currency, AccountBalance::balance, BigDecimal::add));
+        assertThat(sums.values()).as("the sum of all postings per currency").allSatisfy(sum -> assertThat(sum).isZero());
+        assertThat(repository.checkBalances()).allSatisfy(check -> {
+            assertThat(check.total()).as("total in %s", check.currency()).isEqualByComparingTo(check.entriesTotal());
+            assertThat(check.entries()).as("entries in %s", check.currency()).isEqualTo(check.entriesCount());
+        });
+    }
 
     @Test
     void appliesASettlementToTheBalance() {
@@ -156,7 +171,7 @@ class LedgerServiceTest {
         assertThat(processedCount(eventId))
                 .as("the claim rolled back with the failed effect, so a retry can still apply the event")
                 .isZero();
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM ledger_entries WHERE payment_id = ?", Long.class, paymentId))
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM journal_entries WHERE payment_id = ?", Long.class, paymentId))
                 .isZero();
     }
 

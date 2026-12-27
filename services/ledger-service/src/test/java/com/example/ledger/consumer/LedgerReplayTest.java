@@ -69,7 +69,7 @@ class LedgerReplayTest {
         await().atMost(Duration.ofSeconds(30)).untilAsserted(() ->
                 assertThat(repository.balances()).hasSize(2));
         await().atMost(Duration.ofSeconds(30)).untilAsserted(() ->
-                assertThat(count("SELECT count(*) FROM ledger_entries")).isEqualTo(3));
+                assertThat(count("SELECT count(*) FROM journal_entries")).isEqualTo(3));
         Map<String, Object> before = state();
         assertThat(before.get("usd")).isNotNull();
         double duplicatesBefore = meters.counter("ledger.events", "outcome", "duplicate").count();
@@ -98,7 +98,7 @@ class LedgerReplayTest {
         return Map.of(
                 "usd", jdbc.queryForObject("SELECT total || '/' || entries FROM balances WHERE currency = 'USD'", String.class),
                 "eur", jdbc.queryForObject("SELECT total || '/' || entries FROM balances WHERE currency = 'EUR'", String.class),
-                "entries", count("SELECT count(*) FROM ledger_entries"),
+                "entries", count("SELECT count(*) FROM journal_entries"),
                 "processed", count("SELECT count(*) FROM processed_events"));
     }
 
