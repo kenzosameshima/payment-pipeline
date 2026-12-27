@@ -4,6 +4,7 @@ import com.example.orders.support.Events;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -19,7 +20,7 @@ class SagaEventParserTest {
     private final UUID paymentId = UUID.randomUUID();
 
     @Test
-    void readsAPaymentEventAndTakesTheOrderIdFromTheMerchantReference() {
+    void readsAPaymentEventByItsOrderId() {
         Optional<SagaEvent> event = parser.parse(Events.paymentEventJson(eventId, "PaymentAuthorized", orderId, paymentId, null));
 
         assertThat(event).isPresent();
@@ -27,6 +28,8 @@ class SagaEventParserTest {
         assertThat(event.get().type()).isEqualTo(SagaEventType.PAYMENT_AUTHORIZED);
         assertThat(event.get().orderId()).isEqualTo(orderId);
         assertThat(event.get().paymentId()).isEqualTo(paymentId);
+        assertThat(event.get().amount()).isEqualByComparingTo("125.5");
+        assertThat(event.get().currency()).isEqualTo("USD");
         assertThat(event.get().reason()).isNull();
     }
 
@@ -50,7 +53,9 @@ class SagaEventParserTest {
     @Test
     void recognisesEveryEventTheSagaActsOn() {
         for (SagaEventType type : SagaEventType.values()) {
-            String json = Events.inventoryEventJson(UUID.randomUUID(), type.wireName(), orderId, null);
+            String json = type.name().startsWith("PAYMENT")
+                    ? Events.paymentEventJson(UUID.randomUUID(), type.wireName(), orderId, paymentId, null)
+                    : Events.inventoryEventJson(UUID.randomUUID(), type.wireName(), orderId, null);
 
             assertThat(parser.parse(json)).as(type.wireName()).isPresent();
         }
@@ -64,11 +69,25 @@ class SagaEventParserTest {
 
     @Test
     void skipsAPaymentThatWasNotMadeForAnOrder() {
-        // Payments made over the payment service's HTTP API carry whatever merchant reference the caller chose.
-        String json = Events.paymentEventJson(eventId, "PaymentSettled", orderId, paymentId, null)
-                .replace(orderId.toString(), "ORDER-1001");
+        assertThat(parser.parse(Events.httpPaymentEventJson(eventId, "PaymentSettled", "ORDER-1001", paymentId))).isEmpty();
+        assertThat(parser.parse(Events.httpPaymentEventJson(eventId, "PaymentSettled", orderId.toString(), paymentId)))
+                .as("whatever its merchant reference looks like").isEmpty();
+    }
 
-        assertThat(parser.parse(json)).isEmpty();
+    @Test
+    void readsAVoidForAnOrderThatNeverHadAPayment() {
+        String json = "{\"eventId\":\"" + eventId + "\",\"eventType\":\"PaymentVoided\",\"orderId\":\"" + orderId + "\"}";
+
+        assertThat(parser.parse(json)).isPresent();
+    }
+
+    @Test
+    void rejectsAnAuthorizationOrSettlementThatDoesNotSayWhatWasPaid() {
+        for (String type : List.of("PaymentAuthorized", "PaymentSettled")) {
+            String json = "{\"eventId\":\"" + eventId + "\",\"eventType\":\"" + type + "\",\"orderId\":\"" + orderId + "\"}";
+
+            assertThatThrownBy(() -> parser.parse(json)).isInstanceOf(MalformedEventException.class).hasMessageContaining("amount");
+        }
     }
 
     @Test

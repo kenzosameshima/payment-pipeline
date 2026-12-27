@@ -188,7 +188,7 @@ class OrderSagaKafkaTest {
 
         // The settlement had happened after all; the answer was only slow.
         kafka.send("payment.events", UUID.randomUUID().toString(),
-                Events.paymentEventJson(UUID.randomUUID(), "PaymentSettled", orderId, UUID.randomUUID(), null)).get(10, TimeUnit.SECONDS);
+                Events.paymentEventJson(UUID.randomUUID(), "PaymentSettled", orderId, paymentIdOf(orderId), null)).get(10, TimeUnit.SECONDS);
 
         awaitStatus(orderId, OrderStatus.CONFIRMED);
         assertThat(failureReason(orderId)).isNull();
@@ -213,8 +213,7 @@ class OrderSagaKafkaTest {
     void eventsThatAreNotAboutOrdersAreSkippedAndMalformedOnesAreDeadLettered() throws Exception {
         double skippedBefore = outcome("not_for_saga");
         UUID paymentMadeOverHttp = UUID.randomUUID();
-        String notAnOrder = Events.paymentEventJson(UUID.randomUUID(), "PaymentSettled", UUID.randomUUID(), paymentMadeOverHttp, null)
-                .replaceFirst("\"merchantReference\":\"[^\"]+\"", "\"merchantReference\":\"ORDER-1001\"");
+        String notAnOrder = Events.httpPaymentEventJson(UUID.randomUUID(), "PaymentSettled", "ORDER-1001", paymentMadeOverHttp);
         String poisonKey = "malformed-" + UUID.randomUUID();
 
         kafka.send("payment.events", paymentMadeOverHttp.toString(), notAnOrder).get(10, TimeUnit.SECONDS);
@@ -243,6 +242,11 @@ class OrderSagaKafkaTest {
 
     private static UUID idOf(ResponseEntity<String> response) {
         return UUID.fromString(JsonPath.read(response.getBody(), "$.id"));
+    }
+
+    private UUID paymentIdOf(UUID orderId) {
+        String order = http.getForObject("/api/v1/orders/" + orderId, String.class);
+        return UUID.fromString(JsonPath.read(order, "$.paymentId"));
     }
 
     private void awaitStatus(UUID orderId, OrderStatus expected) {

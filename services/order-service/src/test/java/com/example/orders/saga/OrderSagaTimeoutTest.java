@@ -167,7 +167,7 @@ class OrderSagaTimeoutTest {
         assertThat(jdbc.queryForObject("SELECT count(DISTINCT event_id) FROM outbox_events WHERE aggregate_id = ? AND event_type = 'SettlePayment'",
                 Long.class, orderId)).isEqualTo(3L);
 
-        saga.on(Events.paymentSettled(orderId));
+        saga.on(Events.paymentSettled(orderId, order(orderId).paymentId()));
         assertThat(order(orderId).status()).isEqualTo(OrderStatus.CONFIRMED);
     }
 
@@ -196,7 +196,7 @@ class OrderSagaTimeoutTest {
         }
         assertThat(order(orderId).status()).isEqualTo(OrderStatus.NEEDS_ATTENTION);
 
-        saga.on(Events.paymentSettled(orderId));
+        saga.on(Events.paymentSettled(orderId, order(orderId).paymentId()));
 
         Order confirmed = order(orderId);
         assertThat(confirmed.status()).isEqualTo(OrderStatus.CONFIRMED);
@@ -209,7 +209,7 @@ class OrderSagaTimeoutTest {
         saga.on(Events.paymentAuthorized(orderId, UUID.randomUUID()));
         saga.on(Events.stockReservationFailed(orderId, "Insufficient stock"));
 
-        assertThat(saga.on(Events.paymentSettled(orderId))).isEqualTo(OrderSaga.Outcome.IGNORED_STALE);
+        assertThat(saga.on(Events.paymentSettled(orderId, order(orderId).paymentId()))).isEqualTo(OrderSaga.Outcome.IGNORED_STALE);
         assertThat(order(orderId).status()).isEqualTo(OrderStatus.CANCELLING);
     }
 
@@ -228,7 +228,7 @@ class OrderSagaTimeoutTest {
     @Test
     void finishedOrdersAreNeverTimedOutWhateverTheirDeadlineSays() {
         UUID confirmed = settling();
-        saga.on(Events.paymentSettled(confirmed));
+        saga.on(Events.paymentSettled(confirmed, order(confirmed).paymentId()));
         UUID rejected = placed();
         saga.on(Events.paymentDeclined(rejected, "no"));
         jdbc.update("UPDATE orders SET deadline_at = ? WHERE id IN (?, ?)", OffsetDateTime.now().minusMinutes(5), confirmed, rejected);
