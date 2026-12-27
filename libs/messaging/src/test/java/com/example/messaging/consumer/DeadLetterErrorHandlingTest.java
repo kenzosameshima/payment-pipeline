@@ -13,8 +13,10 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.dao.TransientDataAccessResourceException;
 import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.transaction.CannotCreateTransactionException;
 import org.testcontainers.redpanda.RedpandaContainer;
 
+import java.sql.SQLException;
 import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
@@ -63,6 +65,24 @@ class DeadLetterErrorHandlingTest {
         await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> assertThat(listener.handled).contains(message));
         assertThat(calls.get()).as("two failures, then success").isEqualTo(3);
         assertThat(failures() - failuresBefore).isEqualTo(2.0);
+        assertThat(deadLettered() - deadLetteredBefore).isZero();
+    }
+
+    @Test
+    void aDatabaseOutageLongerThanTheRetriesDoesNotDeadLetterTheMessage() throws Exception {
+        String message = "outage-" + UUID.randomUUID();
+        AtomicInteger calls = new AtomicInteger();
+        double deadLetteredBefore = deadLettered();
+        listener.behaviour = value -> {
+            if (value.equals(message) && calls.incrementAndGet() <= 8) {
+                throw new CannotCreateTransactionException("no connection", new SQLException("connection refused", "08001"));
+            }
+        };
+
+        send(message);
+
+        await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> assertThat(listener.handled).contains(message));
+        assertThat(calls.get()).as("eight failures, five more than the configured retries, then success").isEqualTo(9);
         assertThat(deadLettered() - deadLetteredBefore).isZero();
     }
 
