@@ -62,6 +62,7 @@ class PaymentExportTest {
         assertThat(status(anonymous, EXPORT)).isEqualTo(401);
         assertThat(status(as(anonymous, "alice", "payments:write", "orders:operate"), EXPORT)).isEqualTo(403);
         assertThat(status(operator, EXPORT)).isEqualTo(200);
+        assertThat(status(as(anonymous, "reconciliation", "reconciliation:read"), EXPORT)).isEqualTo(200);
     }
 
     @Test

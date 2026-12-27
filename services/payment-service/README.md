@@ -62,7 +62,7 @@ Every `POST` requires the `Idempotency-Key` header to ensure idempotent processi
 | `POST /api/v1/payments/{id}/authorize` | `payments:write` | The caller's own |
 | `POST /api/v1/payments/{id}/authorize` | `payments:operate` | Anybody's |
 | `POST /api/v1/payments/{id}/settle` | `payments:operate` | Anybody's |
-| `GET /api/v1/payments/export` | `payments:operate` | Everybody's |
+| `GET /api/v1/payments/export` | `payments:operate` or `reconciliation:read` | Everybody's |
 
 Without a valid token the answer is `401`; without the scope, or for a route that has no rule, `403`. **Somebody else's
 payment answers `404`**, exactly like an id that does not exist, and so does a payment made for an order unless the caller is

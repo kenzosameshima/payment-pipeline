@@ -43,7 +43,7 @@ curl -H "Authorization: Bearer $(scripts/dev-token.sh olga orders:operate)" 'loc
 | `GET /api/v1/orders/{id}` | `orders:read` | The caller's own |
 | `GET /api/v1/orders/{id}` | `orders:operate` | Anybody's |
 | `GET /api/v1/orders?status=` | `orders:operate` | Everybody's |
-| `GET /api/v1/orders/export` | `orders:operate` | Everybody's |
+| `GET /api/v1/orders/export` | `orders:operate` or `reconciliation:read` | Everybody's |
 | `POST /api/v1/orders/{id}/retry` | `orders:operate` | Anybody's |
 | `POST /api/v1/orders/{id}/resolve` | `orders:operate` | Anybody's |
 | `GET /api/v1/orders/{id}/interventions` | `orders:operate` | Anybody's |

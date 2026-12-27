@@ -14,7 +14,7 @@ export RECONCILIATION_ORDERS_URL=http://localhost:8083
 export RECONCILIATION_PAYMENTS_URL=http://localhost:8080
 export RECONCILIATION_LEDGER_URL=http://localhost:8081
 export RECONCILIATION_PROVIDER_URL=http://localhost:8090
-export RECONCILIATION_TOKEN=$(scripts/dev-token.sh reconciliation orders:operate payments:operate ledger:read)
+export RECONCILIATION_TOKEN=$(scripts/dev-token.sh reconciliation reconciliation:read ledger:read)
 
 java -jar tools/reconciliation/target/reconciliation-*-exec.jar
 echo $?
@@ -30,7 +30,7 @@ Compared 120 orders, 124 payments, 98 ledger entries, 2 balances and 119 payment
 | Setting | Default | Meaning |
 |---------|---------|---------|
 | `RECONCILIATION_ORDERS_URL`, `_PAYMENTS_URL`, `_LEDGER_URL`, `_PROVIDER_URL` | none, required | Where to read. There are no defaults, so that a forgotten one cannot compare two environments |
-| `RECONCILIATION_TOKEN` | none, required | A token with `orders:operate`, `payments:operate` and `ledger:read`. It is never printed, and not sent to the provider. It has to stay valid for the whole run |
+| `RECONCILIATION_TOKEN` | none, required | A token with `reconciliation:read` and `ledger:read`, which can change nothing. It is never printed, and not sent to the provider. It has to stay valid for the whole run |
 | `RECONCILIATION_GRACE_PERIOD` | `PT5M` | How long before the start of the run a record must have changed to count as at rest (ISO 8601 duration) |
 
 | Exit code | Meaning |
@@ -95,7 +95,6 @@ HTTP).
 - **It reads everything, into memory**, and the ledger adds up all its entries. That suits this pipeline; a large one would
   reconcile by period.
 - **Stock is not compared**, and an error that all sources share is invisible.
-- **The token can do more than read.** `payments:operate` also settles payments. Mint a short-lived one for each run.
 
 ## Testing
 

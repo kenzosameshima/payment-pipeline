@@ -57,8 +57,9 @@ order UUIDs alike.
   what it is; `payments_provider_oldest_pending_seconds` is the alarm for it.
 - **The rule relies on the services' clocks.** They have to agree to within the grace period.
 - **A delay longer than the grace period is a disagreement** until it is made up for.
-- **The exports show everything to an operator scope.** `payments:operate` could until now only act on payments whose id the caller
-  knew, and can now list them all. There is no scope that only reads payments.
+- **The exports show everything to whoever may call them.** The tool has a scope of its own, `reconciliation:read`, so its token
+  can read every order and payment but change none. `payments:operate` could until now only act on payments whose id the
+  caller knew, and can now list them all.
 - **Every run reads everything.** The paging uses the existing primary keys and the unique index on the ledger's payment id, so no
   migration was needed. The balance check adds up all entries.
 

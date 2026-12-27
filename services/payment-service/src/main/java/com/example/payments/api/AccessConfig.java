@@ -12,7 +12,7 @@ class AccessConfig {
     @Bean
     AccessRules accessRules() {
         return new AccessRules()
-                .allow(HttpMethod.GET, "/api/v1/payments/export", "payments:operate")
+                .allow(HttpMethod.GET, "/api/v1/payments/export", "payments:operate", "reconciliation:read")
                 .allow(HttpMethod.POST, "/api/v1/payments", "payments:write")
                 .allow(HttpMethod.POST, "/api/v1/payments/{paymentId}/authorize", "payments:write", "payments:operate")
                 .allow(HttpMethod.POST, "/api/v1/payments/{paymentId}/settle", "payments:operate");
