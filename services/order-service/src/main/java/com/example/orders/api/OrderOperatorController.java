@@ -6,17 +6,23 @@ import com.example.orders.order.OrderService;
 import com.example.orders.order.OrderStatus;
 import com.example.orders.saga.OrderSaga;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
 import java.util.UUID;
 
-/** What a person does about the orders the saga has given up on (NEEDS_ATTENTION). For operators only: see AccessConfig. */
+/**
+ * What a person does about the orders the saga has given up on (NEEDS_ATTENTION), and the export of all orders. For operators
+ * only: see AccessConfig.
+ */
 @RestController
 @RequestMapping("/api/v1/orders")
 public class OrderOperatorController {
@@ -41,6 +47,16 @@ public class OrderOperatorController {
     public OrderResponse resolve(Caller caller, @PathVariable UUID id, @Valid @RequestBody ResolveRequest request) {
         saga.resolve(id, OrderStatus.valueOf(request.status()), caller.subject(), request.note());
         return orders.get(caller, id);
+    }
+
+    /**
+     * Every order, for the reconciliation: a page of them by id, strictly after the given one. The caller passes the last id
+     * it got to read on, until a page is empty. An order placed meanwhile may be on a page already read; a later run sees it.
+     */
+    @GetMapping("/export")
+    public List<OrderExportRow> export(@RequestParam(required = false) UUID after,
+                                       @RequestParam(defaultValue = "500") @Min(1) @Max(500) int limit) {
+        return orders.export(after, limit);
     }
 
     /** What operators did to the order, oldest first. */

@@ -23,6 +23,7 @@ import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 import static com.example.httpsecurity.test.TestTokens.as;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -150,6 +151,62 @@ class OrderOperatorApiTest {
         assertThat(repository.findById(orderId).orElseThrow().status()).isEqualTo(OrderStatus.NEEDS_ATTENTION);
     }
 
+    // ---- export --------------------------------------------------------------------------------------------------
+
+    @Test
+    void theExportShowsWhatAReconciliationNeeds() {
+        jdbc.execute("TRUNCATE orders CASCADE");
+        UUID unpaid = placed();
+        UUID stuck = settlementUnanswered();
+
+        ResponseEntity<String> export = get(olga, "export");
+
+        assertThat(export.getStatusCode().value()).isEqualTo(200);
+        Map<String, Map<String, Object>> byId = JsonPath.<List<Map<String, Object>>>read(export.getBody(), "$").stream()
+                .collect(Collectors.toMap(row -> (String) row.get("id"), row -> row));
+        assertThat(byId).containsOnlyKeys(unpaid.toString(), stuck.toString());
+        assertThat(byId.get(unpaid.toString())).containsOnlyKeys("id", "status", "paymentId", "amount", "currency", "updatedAt")
+                .containsEntry("status", "AWAITING_PAYMENT").containsEntry("paymentId", null)
+                .containsEntry("amount", "125.5000").containsEntry("currency", "USD")
+                .containsEntry("updatedAt", JsonPath.read(get(olga, unpaid.toString()).getBody(), "$.updatedAt"));
+        assertThat(byId.get(stuck.toString())).containsEntry("status", "NEEDS_ATTENTION")
+                .containsEntry("paymentId", repository.findById(stuck).orElseThrow().paymentId().toString());
+    }
+
+    @Test
+    void theExportIsPagedByIdUntilAnEmptyPage() {
+        jdbc.execute("TRUNCATE orders CASCADE");
+        // Ids on both sides of the sign bit: PostgreSQL orders them as text does, not as Java's UUID.compareTo.
+        List<String> ids = List.of("00000000-0000-4000-8000-000000000001", "7fffffff-0000-4000-8000-000000000001",
+                "80000000-0000-4000-8000-000000000001", "80000000-0000-4000-8000-000000000002", "ffffffff-0000-4000-8000-000000000001");
+        for (String id : ids.reversed()) {
+            jdbc.update("""
+                    INSERT INTO orders (id, owner, idempotency_key, request_fingerprint, amount, currency, status, created_at, updated_at)
+                    VALUES (?::uuid, 'alice', ?, 'f', 10, 'USD', 'CONFIRMED', now(), now())""", id, id);
+        }
+
+        assertThat(exportedIds("export?limit=2")).isEqualTo(ids.subList(0, 2));
+        assertThat(exportedIds("export?limit=2&after=" + ids.get(1))).isEqualTo(ids.subList(2, 4));
+        assertThat(exportedIds("export?limit=2&after=" + ids.get(3))).isEqualTo(ids.subList(4, 5));
+        assertThat(get(olga, "export?limit=2&after=" + ids.get(4)).getBody()).isEqualTo("[]");
+        assertThat(exportedIds("export?after=10000000-0000-4000-8000-000000000001")).as("an id that is not an order's").isEqualTo(ids.subList(1, 5));
+    }
+
+    @Test
+    void theExportRefusesAnAbsurdPage() {
+        for (String query : List.of("limit=0", "limit=501", "limit=many", "after=not-an-id")) {
+            assertThat(get(olga, "export?" + query).getStatusCode().value()).as(query).isEqualTo(400);
+        }
+        assertThat(get(olga, "export?limit=500").getStatusCode().value()).isEqualTo(200);
+    }
+
+    /** {@code /export} also looks like {@code /{id}}, which orders:read may call. */
+    @Test
+    void onlyOperatorsMayExport() {
+        assertThat(get(anonymous, "export").getStatusCode().value()).isEqualTo(401);
+        assertThat(get(alice, "export").getStatusCode().value()).isEqualTo(403);
+    }
+
     // ---- access --------------------------------------------------------------------------------------------------
 
     @Test
@@ -197,6 +254,10 @@ class OrderOperatorApiTest {
 
     private static ResponseEntity<String> get(TestRestTemplate http, String path) {
         return http.getForEntity("/api/v1/orders/" + path, String.class);
+    }
+
+    private List<String> exportedIds(String path) {
+        return JsonPath.read(get(olga, path).getBody(), "$[*].id");
     }
 
     private static HttpHeaders json() {

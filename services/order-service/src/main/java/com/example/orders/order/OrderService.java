@@ -3,6 +3,7 @@ package com.example.orders.order;
 import com.example.httpsecurity.Caller;
 import com.example.messaging.MessagingTime;
 import com.example.orders.api.CreateOrderRequest;
+import com.example.orders.api.OrderExportRow;
 import com.example.orders.api.OrderResponse;
 import com.example.orders.saga.SagaCommands;
 import com.example.orders.saga.SagaMetrics;
@@ -110,6 +111,12 @@ public class OrderService {
         return found.stream()
                 .map(order -> OrderResponse.of(order, items.getOrDefault(order.id(), List.of())))
                 .toList();
+    }
+
+    /** At most {@code limit} orders by id, strictly after the given one, or from the first if it is null. */
+    @Transactional(readOnly = true)
+    public List<OrderExportRow> export(UUID after, int limit) {
+        return orders.findAfter(after, limit).stream().map(OrderExportRow::of).toList();
     }
 
     /** What operators did to the order, oldest first. */
