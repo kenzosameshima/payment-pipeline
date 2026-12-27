@@ -5,8 +5,8 @@ duplicate messages, partial failures, participants that never answer, and broker
 through Kafka (Redpanda locally) using the transactional outbox, idempotent consumers, and an orchestrated saga
 with compensation and timeouts.
 
-> Status: work in progress. Milestones 1 to 5 are done (hardened base, transactional outbox, idempotent consumers,
-> order saga, failure injection); see [docs/roadmap.md](docs/roadmap.md). Design decisions are in [docs/adr](docs/adr).
+> Status: work in progress. Milestones 1 to 6 are done (hardened base, transactional outbox, idempotent consumers,
+> order saga, failure injection, refunds with a double-entry ledger); see [docs/roadmap.md](docs/roadmap.md). Design decisions are in [docs/adr](docs/adr).
 
 ## Architecture
 
@@ -29,9 +29,10 @@ authorize payment --> reserve stock --> settle payment --> CONFIRMED
 ```
 
 If a step fails or never answers, the earlier steps are compensated. Settlement is the point of no return: it is
-retried, never undone. See [ADR 0003](docs/adr/0003-order-saga.md).
+retried, never undone by the saga. Only an operator can give the money back, with a refund. See
+[ADR 0003](docs/adr/0003-order-saga.md).
 
-The payment service asks an external payment provider, here a simulator, to hold, take and release the money. If an
+The payment service asks an external payment provider, here a simulator, to hold, take, release and refund the money. If an
 answer is lost it asks again with the same idempotency key, so the money moves once. See
 [ADR 0005](docs/adr/0005-payment-provider.md).
 
@@ -45,10 +46,10 @@ the caller that made it, and so does an idempotency key. See [ADR 0004](docs/adr
 | `libs/messaging` | Shared building blocks: transactional outbox, processed-message record for exactly-once effects, retries and dead letters (Spring Boot auto-configuration) |
 | `libs/http-security` | Shared rules for the HTTP APIs: token verification, scopes per route, denied by default (Spring Boot auto-configuration) |
 | `services/order-service` | Takes orders and drives each one through payment and stock as a saga, with compensation and timeouts (own PostgreSQL) |
-| `services/payment-service` | Payment creation, authorization, settlement, declining and voiding; an HTTP API and a command consumer; publishes payment events (own PostgreSQL) |
+| `services/payment-service` | Payment creation, authorization, settlement, declining, voiding and refunds; an HTTP API and a command consumer; publishes payment events (own PostgreSQL) |
 | `services/provider-simulator` | Stands in for an external payment provider, with faults on demand; development and tests only |
 | `services/inventory-service` | Stock per SKU and all-or-nothing reservations for orders, driven by commands (own PostgreSQL) |
-| `services/ledger-service` | Consumes payment events and records settlements in an immutable double-entry journal, exactly once, with bounded retries and a dead-letter topic (own PostgreSQL) |
+| `services/ledger-service` | Consumes payment events and records settlements and refunds in an immutable double-entry journal, exactly once, with bounded retries and a dead-letter topic (own PostgreSQL) |
 | `tools/reconciliation` | Compares orders, payments, the ledger and the payment provider, and reports every disagreement |
 | `tests/system` | Runs the real services together, kills services, the broker and a database, and checks that every service still tells the same story |
 | `contracts` | One example of every Kafka message, which producers and consumers are both tested against |
@@ -98,6 +99,8 @@ curl -X POST localhost:8083/api/v1/orders -H "Authorization: Bearer $ALICE" \
   -d '{"items":[{"sku":"WIDGET-1","quantity":2}],"amount":"125.50","currency":"USD"}'
 curl -H "Authorization: Bearer $ALICE" localhost:8083/api/v1/orders/<id>       # AWAITING_PAYMENT ... CONFIRMED
 curl -H "Authorization: Bearer $OLGA" localhost:8081/api/v1/ledger/balances    # the settled payment appears here
+curl -X POST localhost:8083/api/v1/orders/<id>/refund -H "Authorization: Bearer $OLGA" \
+  -H 'Content-Type: application/json' -d '{"note":"the customer sent it back"}'   # CANCELLING ... CANCELLED
 curl -H "Authorization: Bearer $OLGA" localhost:8083/actuator/prometheus       # metrics need a token too
 ```
 
