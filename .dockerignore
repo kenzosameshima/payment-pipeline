@@ -7,3 +7,4 @@ docs
 *.log
 .env
 .DS_Store
+.dev-keys

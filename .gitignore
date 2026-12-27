@@ -42,3 +42,6 @@ Thumbs.db
 # Project-specific
 *.pid
 *.pid.lock
+
+# The key pair scripts/dev-token.sh makes for the local stack
+.dev-keys/
