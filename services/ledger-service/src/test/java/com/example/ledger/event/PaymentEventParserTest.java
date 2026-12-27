@@ -97,6 +97,12 @@ class PaymentEventParserTest {
     }
 
     @Test
+    void rejectsARefundWithoutAnAmount() {
+        String body = Events.json(eventId, PaymentEvent.PAYMENT_REFUNDED, paymentId, "10", "USD").replace("\"amount\":\"10\",", "");
+        assertThatThrownBy(() -> parser.parse(body)).isInstanceOf(MalformedEventException.class).hasMessageContaining("amount");
+    }
+
+    @Test
     void rejectsAnAmountThatIsNotANumber() {
         assertThatThrownBy(() -> parser.parse(Events.settledJson(eventId, paymentId, "twelve", "USD")))
                 .isInstanceOf(MalformedEventException.class);

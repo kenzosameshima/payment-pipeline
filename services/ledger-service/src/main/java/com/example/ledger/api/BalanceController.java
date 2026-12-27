@@ -21,7 +21,7 @@ public class BalanceController {
         this.repository = repository;
     }
 
-    /** What the provider owes us per currency, and the number of journal entries: today the settled total and payment count. */
+    /** What the provider owes us per currency, (settled, less what was refunded), and the number of journal entries. */
     @GetMapping("/balances")
     public List<Balance> balances() {
         return repository.balances();

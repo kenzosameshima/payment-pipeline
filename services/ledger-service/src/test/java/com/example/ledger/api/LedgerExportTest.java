@@ -73,7 +73,7 @@ class LedgerExportTest {
 
         Map<String, Object> entry = read(ENTRIES).getFirst();
 
-        assertThat(entry).containsOnlyKeys("paymentId", "amount", "currency", "recordedAt")
+        assertThat(entry).containsOnlyKeys("paymentId", "amount", "currency", "refundedAmount", "recordedAt")
                 .containsEntry("paymentId", paymentId.toString())
                 .containsEntry("amount", "125.5000")
                 .containsEntry("currency", "USD");
@@ -143,27 +143,33 @@ class LedgerExportTest {
                 Map.of("currency", "USD", "account", "SALES", "balance", "-30.2500"));
     }
 
-    /** Nothing writes refunds yet. The journal has a place for them, and the settled payments stay as they are. */
     @Test
-    void aRefundWouldChangeTheAccountsButNotTheSettledPayments() {
-        UUID paymentId = settle("30", "USD");
-        jdbc.update("""
-                WITH refund AS (
-                    INSERT INTO journal_entries (payment_id, kind, event_id, merchant_reference, currency, occurred_at, recorded_at)
-                    VALUES (?, 'REFUND', ?, 'ORDER-1', 'USD', now(), now()) RETURNING id)
-                INSERT INTO journal_postings (entry_id, account, amount, currency)
-                SELECT id, 'REFUNDS', 12.5, 'USD' FROM refund UNION ALL SELECT id, 'PROVIDER_RECEIVABLE', -12.5, 'USD' FROM refund""",
-                paymentId, UUID.randomUUID());
-        jdbc.update("UPDATE balances SET total = total - 12.5, entries = entries + 1");
+    void showsHowMuchOfAPaymentWasGivenBack() {
+        UUID kept = settle("10", "USD");
+        UUID refunded = settle("30", "USD");
+        ledger.handle(Events.refunded(UUID.randomUUID(), refunded, "30", "USD"));
 
-        assertThat(read(ENTRIES)).singleElement().satisfies(entry ->
-                assertThat(entry).containsEntry("paymentId", paymentId.toString()).containsEntry("amount", "30.0000"));
+        List<Map<String, Object>> entries = read(ENTRIES);
+
+        assertThat(entries).as("still one row per payment").hasSize(2);
+        assertThat(entry(entries, kept)).containsEntry("amount", "10.0000").containsEntry("refundedAmount", "0.0000");
+        assertThat(entry(entries, refunded)).containsEntry("amount", "30.0000").containsEntry("refundedAmount", "30.0000");
+        assertThat(OffsetDateTime.parse((String) entry(entries, refunded).get("recordedAt"))).as("the latest change")
+                .isEqualTo(jdbc.queryForObject("SELECT recorded_at FROM journal_entries WHERE kind = 'REFUND'", OffsetDateTime.class));
         assertThat(read(ACCOUNTS)).containsExactly(
-                Map.of("currency", "USD", "account", "PROVIDER_RECEIVABLE", "balance", "17.5000"),
-                Map.of("currency", "USD", "account", "REFUNDS", "balance", "12.5000"),
-                Map.of("currency", "USD", "account", "SALES", "balance", "-30.0000"));
+                Map.of("currency", "USD", "account", "PROVIDER_RECEIVABLE", "balance", "10.0000"),
+                Map.of("currency", "USD", "account", "REFUNDS", "balance", "30.0000"),
+                Map.of("currency", "USD", "account", "SALES", "balance", "-40.0000"));
         assertThat(read(CHECK)).containsExactly(
-                Map.of("currency", "USD", "total", "17.5000", "entries", 2, "entriesTotal", "17.5000", "entriesCount", 2));
+                Map.of("currency", "USD", "total", "10.0000", "entries", 3, "entriesTotal", "10.0000", "entriesCount", 3));
+    }
+
+    /** The settlement is what a row is about. Its absence is for reconciliation to report, not to hide behind a row. */
+    @Test
+    void aRefundWithoutItsSettlementIsNotASettledPayment() {
+        ledger.handle(Events.refunded(UUID.randomUUID(), UUID.randomUUID(), "30", "USD"));
+
+        assertThat(read(ENTRIES)).isEmpty();
     }
 
     @Test
@@ -185,6 +191,10 @@ class LedgerExportTest {
             settlements.get();
         }
         assertThat(read(CHECK).getFirst()).containsEntry("entriesCount", 201);
+    }
+
+    private static Map<String, Object> entry(List<Map<String, Object>> entries, UUID paymentId) {
+        return entries.stream().filter(entry -> entry.get("paymentId").equals(paymentId.toString())).findFirst().orElseThrow();
     }
 
     private UUID settle(String amount, String currency) {

@@ -40,17 +40,21 @@ class ConsumedEventsContractTest {
         events.put("payment-created-over-http", event(10, "PaymentCreated", "INVOICE-1001", "125.5000", "CREATED"));
         events.put("payment-authorized-over-http", event(11, "PaymentAuthorized", "INVOICE-1001", "125.5000", "AUTHORIZED"));
         events.put("payment-settled-over-http", event(12, "PaymentSettled", "INVOICE-1001", "125.5000", "SETTLED"));
+        events.put("payment-refunded", event(17, "PaymentRefunded", ORDER, "125.5000", "REFUNDED"));
+        events.put("payment-refund-rejected", event(18, "PaymentRefundRejected", ORDER, "125.5000", "VOIDED"));
+        events.put("payment-refunded-over-http", event(19, "PaymentRefunded", "INVOICE-1001", "125.5000", "REFUNDED"));
         return events;
     }
 
     @Test
-    void readsEveryExampleAndActsOnlyOnSettlements() {
+    void readsEveryExample() {
         assertThat(Contracts.names(TOPIC)).containsExactlyInAnyOrderElementsOf(expected().keySet());
         expected().forEach((name, expected) -> {
             PaymentEvent event = parser.parse(Contracts.body(TOPIC, name));
 
             assertThat(event).as(name).isEqualTo(expected);
             assertThat(event.isSettlement()).as(name).isEqualTo(name.startsWith("payment-settled"));
+            assertThat(event.isRefund()).as(name).isEqualTo(name.startsWith("payment-refunded"));
         });
     }
 

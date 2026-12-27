@@ -13,13 +13,13 @@ This step replaces the ledger's insides before refunds exist. No message and no 
 ## Decision
 
 **Every business fact is one entry with postings that add up to zero.** `journal_entries` says what happened to which
-payment (`SETTLEMENT`, and `REFUND` for later); `journal_postings` says what that does to the accounts. Money is never made
+payment (`SETTLEMENT` or `REFUND`); `journal_postings` says what that does to the accounts. Money is never made
 or lost in an entry, only moved, so the sum of all postings is zero per currency at any moment, and a mistake in a posting
 rule shows without knowing what the amounts should have been.
 
 **There are three accounts.**
 
-| Account | Meaning | Settlement of 100 | Refund of 100 (later) |
+| Account | Meaning | Settlement of 100 | Refund of 100 |
 |---------|---------|------------------:|----------------------:|
 | `PROVIDER_RECEIVABLE` | What the payment provider owes us | +100 | -100 |
 | `SALES` | What was sold | -100 | |
@@ -46,8 +46,10 @@ not add up the journal, and `/balances/check` compares the two.
 **Exactly once, as before (ADR 0002).** The event id is claimed first. The unique key on payment and kind replaces the one on
 `ledger_entries.payment_id` as the second guard: a payment is settled once, and that will not stand in the way of its refund.
 
-**The refund's rule is not in the code yet.** No event would use it. The schema has a place for the kind and the account, and
-a test writes a refund by SQL to show that the settled payments still read the same.
+**A refund is recorded even if its settlement is not there.** Events of one payment arrive in order, so this means that the
+settlement was dead-lettered. The money went back all the same. Holding the refund up would need a place to wait and
+someone to look at it; recording it makes the total right as soon as the settlement is republished, and reconciliation
+reports the payment until then.
 
 **The migration refuses books that already disagree.** V3 turns every settled payment into an entry, keeping its event id,
 reference and times, drops the old table, and compares the result with the balances. If they differ, it fails and rolls back,

@@ -160,6 +160,50 @@ class LedgerServiceTest {
     }
 
     @Test
+    void aRefundTakesTheSettledAmountBackAndKeepsTheSettlement() {
+        String currency = Events.randomCurrency();
+        UUID paymentId = UUID.randomUUID();
+        ledger.handle(Events.settled(UUID.randomUUID(), paymentId, "125.5000", currency));
+        ledger.handle(Events.settled(UUID.randomUUID(), UUID.randomUUID(), "10", currency));
+
+        assertThat(ledger.handle(Events.refunded(UUID.randomUUID(), paymentId, "125.5000", currency))).isEqualTo(Outcome.APPLIED);
+
+        assertThat(balance(currency).total()).as("what the provider still owes").isEqualByComparingTo("10");
+        assertThat(balance(currency).entries()).as("two settlements and a refund").isEqualTo(3);
+        assertThat(accounts(currency)).containsExactlyInAnyOrder("PROVIDER_RECEIVABLE 10.0000", "SALES -135.5000", "REFUNDS 125.5000");
+    }
+
+    @Test
+    void countsARefundOnceHoweverOftenItArrives() throws Exception {
+        String currency = Events.randomCurrency();
+        UUID paymentId = UUID.randomUUID();
+        ledger.handle(Events.settled(UUID.randomUUID(), paymentId, "75", currency));
+        PaymentEvent refund = Events.refunded(UUID.randomUUID(), paymentId, "75", currency);
+
+        List<Outcome> outcomes = inParallel(20, i -> ledger.handle(refund));
+
+        assertThat(outcomes).filteredOn(o -> o == Outcome.APPLIED).hasSize(1);
+        assertThat(outcomes).filteredOn(o -> o == Outcome.DUPLICATE).hasSize(19);
+        assertThat(ledger.handle(Events.refunded(UUID.randomUUID(), paymentId, "75", currency)))
+                .as("a different event id for a payment that is already refunded").isEqualTo(Outcome.ALREADY_REFUNDED);
+        assertThat(balance(currency).total()).isEqualByComparingTo("0");
+        assertThat(balance(currency).entries()).isEqualTo(2);
+    }
+
+    /** Not lost and not guessed at: the settlement was dead-lettered, and is counted when it is published again. */
+    @Test
+    void aRefundWhoseSettlementIsMissingIsStillRecorded() {
+        String currency = Events.randomCurrency();
+        UUID paymentId = UUID.randomUUID();
+
+        assertThat(ledger.handle(Events.refunded(UUID.randomUUID(), paymentId, "8", currency))).isEqualTo(Outcome.APPLIED);
+        assertThat(balance(currency).total()).isEqualByComparingTo("-8");
+
+        assertThat(ledger.handle(Events.settled(UUID.randomUUID(), paymentId, "8", currency))).isEqualTo(Outcome.APPLIED);
+        assertThat(balance(currency).total()).isEqualByComparingTo("0");
+    }
+
+    @Test
     void releasesTheEventWhenApplyingItFails() {
         UUID eventId = UUID.randomUUID();
         UUID paymentId = UUID.randomUUID();
@@ -197,6 +241,11 @@ class LedgerServiceTest {
 
     private Balance balanceOrNull(String currency) {
         return repository.balances().stream().filter(b -> b.currency().equals(currency)).findFirst().orElse(null);
+    }
+
+    private List<String> accounts(String currency) {
+        return repository.accountBalances().stream().filter(account -> account.currency().equals(currency))
+                .map(account -> account.account() + " " + account.balance().toPlainString()).toList();
     }
 
     private long processedCount(UUID eventId) {

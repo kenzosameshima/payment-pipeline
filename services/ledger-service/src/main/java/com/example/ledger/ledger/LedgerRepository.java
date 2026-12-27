@@ -29,14 +29,27 @@ public class LedgerRepository {
      * Returns false if this payment already has one (settled once, whatever the event id).
      */
     boolean insertSettlement(PaymentEvent event, OffsetDateTime now) {
+        return insert("SETTLEMENT", "PROVIDER_RECEIVABLE", "SALES", event, now);
+    }
+
+    /**
+     * Writes a refund: the money was given back (a debit of an account of its own, so that sales stay visible), and the
+     * provider owes us that much less (a credit). Returns false if this payment already has one.
+     */
+    boolean insertRefund(PaymentEvent event, OffsetDateTime now) {
+        return insert("REFUND", "REFUNDS", "PROVIDER_RECEIVABLE", event, now);
+    }
+
+    private boolean insert(String kind, String debited, String credited, PaymentEvent event, OffsetDateTime now) {
         Optional<Long> entry = jdbc.sql("""
                         INSERT INTO journal_entries
                             (payment_id, kind, event_id, merchant_reference, currency, occurred_at, recorded_at)
-                        VALUES (:paymentId, 'SETTLEMENT', :eventId, :merchantReference, :currency, :occurredAt, :now)
+                        VALUES (:paymentId, :kind, :eventId, :merchantReference, :currency, :occurredAt, :now)
                         ON CONFLICT (payment_id, kind) DO NOTHING
                         RETURNING id
                         """)
                 .param("paymentId", event.paymentId())
+                .param("kind", kind)
                 .param("eventId", event.eventId())
                 .param("merchantReference", event.merchantReference())
                 .param("currency", event.currency())
@@ -49,9 +62,11 @@ public class LedgerRepository {
         }
         jdbc.sql("""
                         INSERT INTO journal_postings (entry_id, account, amount, currency)
-                        VALUES (:entry, 'PROVIDER_RECEIVABLE', :amount, :currency),
-                               (:entry, 'SALES', -:amount, :currency)
+                        VALUES (:entry, :debited, :amount, :currency),
+                               (:entry, :credited, -:amount, :currency)
                         """)
+                .param("debited", debited)
+                .param("credited", credited)
                 .param("entry", entry.get())
                 .param("amount", event.amount())
                 .param("currency", event.currency())
@@ -88,12 +103,19 @@ public class LedgerRepository {
                 .list();
     }
 
-    /** The settled payments after this payment id (null for the first ones), ordered by it. */
+    /**
+     * The settled payments after this payment id (null for the first ones), ordered by it, with what was given back of
+     * each. A refund in another currency than the settlement does not count: it gave back something else.
+     */
     public List<LedgerEntry> entriesAfter(UUID after, int limit) {
         JdbcClient.StatementSpec query = jdbc.sql("""
-                        SELECT e.payment_id, p.amount, e.currency, e.recorded_at
+                        SELECT e.payment_id, p.amount, e.currency, COALESCE(given_back.amount, 0.0000) AS refunded_amount,
+                               COALESCE(refund.recorded_at, e.recorded_at) AS recorded_at
                         FROM journal_entries e
                         JOIN journal_postings p ON p.entry_id = e.id AND p.account = 'PROVIDER_RECEIVABLE'
+                        LEFT JOIN journal_entries refund
+                               ON refund.payment_id = e.payment_id AND refund.kind = 'REFUND' AND refund.currency = e.currency
+                        LEFT JOIN journal_postings given_back ON given_back.entry_id = refund.id AND given_back.account = 'REFUNDS'
                         WHERE e.kind = 'SETTLEMENT' %s
                         ORDER BY e.payment_id LIMIT :limit
                         """.formatted(after == null ? "" : "AND e.payment_id > :after"))
@@ -102,7 +124,7 @@ public class LedgerRepository {
     }
 
     /**
-     * One statement on purpose: it reads the balances and the entries in one snapshot, so a settlement that commits
+     * One statement on purpose: it reads the balances and the entries in one snapshot, so an entry that commits
      * meanwhile is in both or in neither. Read one after the other, they would differ whenever the ledger is busy.
      */
     public List<BalanceCheck> checkBalances() {

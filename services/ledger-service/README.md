@@ -2,7 +2,7 @@
 
 Consumes the payment service's events from Kafka and keeps the books: an immutable **double-entry journal**, and the
 total per currency. It is the pipeline's example of an **idempotent consumer**: however many times an event is delivered,
-and however often processing fails, each settlement is counted exactly once. The design and trade-offs are in
+and however often processing fails, each settlement and refund is counted exactly once. The design and trade-offs are in
 [ADR 0002](../../docs/adr/0002-idempotent-consumers-retries-and-dead-letters.md) (the consumer) and
 [ADR 0007](../../docs/adr/0007-double-entry-ledger.md) (the journal).
 
@@ -11,6 +11,7 @@ and however often processing fails, each settlement is counted exactly once. The
 | Event (topic `payment.events`) | Effect |
 |--------------------------------|--------|
 | `PaymentSettled` | Writes a journal entry with its two postings and adds the amount to the currency's balance |
+| `PaymentRefunded` | Writes an entry of its own that gives the amount back, and subtracts it from the balance. The settlement stays as it is |
 | `PaymentCreated`, `PaymentAuthorized`, anything else | Ignored (no trace, no failure) |
 
 ```bash
@@ -21,8 +22,8 @@ curl -H "Authorization: Bearer $TOKEN" localhost:8081/api/v1/ledger/balances
 
 | Request | |
 |---|---|
-| `GET /api/v1/ledger/balances` | What the provider owes us and the number of journal entries per currency. Without refunds, that is the settled total and the number of payments |
-| `GET /api/v1/ledger/entries?after=<paymentId>&limit=<1..500>` | The settled payments `{"paymentId","amount","currency","recordedAt"}`, ordered by payment id, strictly after the given one; an empty array is the end. `limit` is 500 if left out |
+| `GET /api/v1/ledger/balances` | What the provider owes us and the number of journal entries per currency: the settled total less what was refunded, and the number of settlements and refunds |
+| `GET /api/v1/ledger/entries?after=<paymentId>&limit=<1..500>` | The settled payments `{"paymentId","amount","currency","refundedAmount","recordedAt"}`, ordered by payment id, strictly after the given one; an empty array is the end. `refundedAmount` is `0.0000` if nothing was given back, and `recordedAt` is the time of the latest change. `limit` is 500 if left out |
 | `GET /api/v1/ledger/balances/check` | Each balance (`total`, `entries`) next to what the journal adds up to (`entriesTotal`, `entriesCount`), read in one database snapshot, so the two can be compared while settlements arrive. It adds up the whole journal |
 | `GET /api/v1/ledger/accounts` | The balance of every account per currency, `{"currency","account","balance"}`, added up from all postings. Debits are positive and credits negative, so each currency adds up to zero. An account without postings is not listed |
 
@@ -34,11 +35,11 @@ particular; their amounts are strings.
 An entry (`journal_entries`) is one fact about one payment. Its postings (`journal_postings`) move the amount between accounts
 and add up to zero. A debit is positive, a credit negative.
 
-| Account | Meaning | Settlement |
-|---------|---------|------------|
-| `PROVIDER_RECEIVABLE` | What the payment provider owes us. This is the `total` in `/balances` | `+amount` |
-| `SALES` | What was sold | `-amount` |
-| `REFUNDS` | What was given back. Nothing writes it yet | |
+| Account | Meaning | Settlement | Refund |
+|---------|---------|------------|--------|
+| `PROVIDER_RECEIVABLE` | What the payment provider owes us. This is the `total` in `/balances` | `+amount` | `-amount` |
+| `SALES` | What was sold | `-amount` | |
+| `REFUNDS` | What was given back, apart from the sales so that both stay visible | | `+amount` |
 
 The database refuses, whoever asks: an entry that does not add up to zero or has no postings, and any `UPDATE`, `DELETE` or
 `TRUNCATE` of the two tables. A mistake is corrected by another entry.
@@ -55,8 +56,10 @@ are described in the [http-security library](../../libs/http-security/README.md)
 - **Exactly-once effect.** Each event id is recorded in `processed_events` in the same transaction as the
   entry and the balance increment, using `INSERT ... ON CONFLICT DO NOTHING`. A duplicate does nothing;
   a failure after the claim rolls the claim back so a retry can still apply it.
-- **A payment settles once.** `journal_entries` is unique per payment and kind, so a second settlement event with a
-  different event id is dropped (`already_settled`).
+- **A payment settles once and is refunded once.** `journal_entries` is unique per payment and kind, so a second settlement
+  or refund event with a different event id is dropped (`already_settled`, `already_refunded`).
+- **A refund is recorded even if its settlement is missing**, which happens when the settlement was dead-lettered. The totals
+  are right again once that one is republished; until then reconciliation reports the payment.
 - **The books always balance.** All postings of a currency add up to zero, and what is written is never changed.
 - **No lost updates.** The balance is changed with an atomic upsert increment, not read-modify-write, so
   concurrent consumers cannot overwrite each other.
@@ -70,7 +73,7 @@ are described in the [http-security library](../../libs/http-security/README.md)
 
 | Metric | Meaning |
 |--------|---------|
-| `ledger_events_total{outcome}` | `applied`, `duplicate`, `already_settled`, `ignored` |
+| `ledger_events_total{outcome}` | `applied`, `duplicate`, `already_settled`, `already_refunded`, `ignored` |
 | `messaging_consumer_attempt_failures_total{topic}` | Failed processing attempts (the first try and each retry), from the messaging library |
 | `messaging_consumer_dead_lettered_total{topic}` | Messages sent to the dead-letter topic, from the messaging library |
 
@@ -79,6 +82,11 @@ To reprocess a dead letter after fixing the cause, republish its body to `paymen
 
 Endpoints: `/actuator/health/liveness` and `/actuator/health/readiness` (public), `/actuator/prometheus` (needs a token with
 the scope `metrics:read`).
+
+### Deploying the version that records refunds
+
+Deploy it before the first refund is made. An older version ignores `PaymentRefunded` without a trace, and the consumer group
+has then moved past it; reconciliation reports such a payment as `REFUND_NOT_IN_LEDGER`.
 
 ### Deploying the version with the journal
 
@@ -128,8 +136,8 @@ docker compose up --build ledger-service     # also starts its database and Redp
 | `PaymentEventParserTest` | What is accepted and rejected, including producer fields it does not know yet |
 | `JournalIntegrityTest` | Real PostgreSQL: entries that do not balance or have no postings are refused, and so is every change to what is written |
 | `JournalMigrationTest` | A V2 database with data: nothing changes or gets lost, books that disagree are refused and left alone, a settlement being written is waited for |
-| `LedgerServiceTest` | Real PostgreSQL: duplicate counted once, 20 concurrent deliveries apply once, 30 concurrent settlements lose no update, a failure after the claim releases it, purge. After every test the books balance |
+| `LedgerServiceTest` | Real PostgreSQL: duplicate counted once, 20 concurrent deliveries apply once, 30 concurrent settlements lose no update, a refund is counted once and also without its settlement, a failure after the claim releases it, purge. After every test the books balance |
 | `LedgerConsumerKafkaTest` | Real PostgreSQL and Redpanda: applied, duplicate once, retried then applied once, dead-lettered after the retries while later events flow and the offset is committed, malformed dead-lettered without a retry |
 | `LedgerAccessTest` | Real PostgreSQL over HTTP: who may read the balances and the metrics, a route without a rule, no start without a key |
-| `LedgerExportTest` | Real PostgreSQL over HTTP: the entries in pages, each balance next to its entries, the accounts, a place for refunds, access and refused parameters |
+| `LedgerExportTest` | Real PostgreSQL over HTTP: the entries in pages, each balance next to its entries, the accounts, what was refunded, access and refused parameters |
 | `LedgerReplayTest` | Rewinds the consumer group to offset 0 so every event is redelivered, and shows nothing changes |
