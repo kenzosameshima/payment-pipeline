@@ -18,6 +18,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import static com.example.httpsecurity.test.TestTokens.as;
@@ -96,13 +97,69 @@ class PaymentRulesTest {
         handle(Commands.authorize(orderId, "500", "USD"));
         String paymentId = JsonPath.read(events("PaymentAuthorized", orderId).get(0), "$.paymentId");
 
-        for (ResponseEntity<String> response : List.of(api.settle(paymentId, key()), api.authorize(paymentId, key()))) {
+        for (ResponseEntity<String> response : List.of(api.settle(paymentId, key()), api.authorize(paymentId, key()), api.refund(paymentId, key()))) {
             assertThat(response.getStatusCode().value()).isEqualTo(409);
             assertThat(JsonPath.<String>read(response.getBody(), "$.errorCode")).isEqualTo("PAYMENT_BELONGS_TO_ORDER");
         }
 
         assertThat(events("PaymentSettled", orderId)).isEmpty();
         assertThat(handle(Commands.settle(orderId))).as("the order still can").isEqualTo(Outcome.REQUESTED);
+        assertThat(api.refund(paymentId, key()).getBody()).as("nor once it is settled").contains("PAYMENT_BELONGS_TO_ORDER");
+        assertThat(handle(Commands.refund(orderId))).isEqualTo(Outcome.REQUESTED);
+    }
+
+    @Test
+    void refundsASettledPaymentAndKeepsWhoAskedAndWhy() {
+        String paymentId = PaymentApi.paymentIdOf(api.create(key(), "ORDER-1"));
+        api.authorize(paymentId, key());
+        api.settle(paymentId, key());
+
+        assertThat(status(api.refund(paymentId, key(), "Broken on arrival"))).isEqualTo("REFUNDED");
+
+        assertThat(refundRequests(paymentId)).singleElement().satisfies(request -> {
+            assertThat(request.get("requested_by")).isEqualTo("olga");
+            assertThat(request.get("reason")).isEqualTo("Broken on arrival");
+            assertThat(request.get("requested_at")).isNotNull();
+        });
+    }
+
+    @Test
+    void refusesToRefundAPaymentThatIsNotSettled() {
+        String paymentId = PaymentApi.paymentIdOf(api.create(key(), "ORDER-1"));
+        assertNotRefundable(api.refund(paymentId, key()), "Only SETTLED payments can be refunded");
+        api.authorize(paymentId, key());
+        assertNotRefundable(api.refund(paymentId, key()), "Only SETTLED payments can be refunded");
+        assertThat(refundRequests(paymentId)).isEmpty();
+        api.settle(paymentId, key());
+        api.refund(paymentId, key());
+        assertNotRefundable(api.refund(paymentId, key()), "Only SETTLED payments can be refunded");
+
+        assertThat(api.refund(UUID.randomUUID().toString(), key()).getStatusCode().value()).as("no such payment").isEqualTo(404);
+    }
+
+    @Test
+    void aRefundNeedsAReasonThatFits() {
+        String paymentId = PaymentApi.paymentIdOf(api.create(key(), "ORDER-1"));
+        api.authorize(paymentId, key());
+        api.settle(paymentId, key());
+
+        for (String reason : List.of("", "  ", "x".repeat(501))) {
+            ResponseEntity<String> response = api.refund(paymentId, key(), reason);
+            assertThat(response.getStatusCode().value()).isEqualTo(400);
+            assertThat(JsonPath.<String>read(response.getBody(), "$.errorCode")).isEqualTo("VALIDATION_ERROR");
+        }
+        assertThat(refundRequests(paymentId)).isEmpty();
+        assertThat(status(api.refund(paymentId, key(), "x".repeat(500)))).isEqualTo("REFUNDED");
+    }
+
+    private static void assertNotRefundable(ResponseEntity<String> response, String why) {
+        assertThat(response.getStatusCode().value()).isEqualTo(409);
+        assertThat(JsonPath.<String>read(response.getBody(), "$.errorCode")).isEqualTo("PAYMENT_NOT_REFUNDABLE");
+        assertThat(JsonPath.<List<String>>read(response.getBody(), "$.details")).containsExactly(why);
+    }
+
+    private List<Map<String, Object>> refundRequests(String paymentId) {
+        return jdbc.queryForList("SELECT * FROM payment_refund_requests WHERE payment_id = ?::uuid", paymentId);
     }
 
     private List<String> events(String type, UUID merchantReference) {

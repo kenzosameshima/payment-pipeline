@@ -27,23 +27,27 @@ class ConsumedEventsContractTest {
     private static Map<String, Optional<SagaEvent>> paymentEvents() {
         Map<String, Optional<SagaEvent>> events = new LinkedHashMap<>();
         events.put("payment-created", Optional.empty());
-        events.put("payment-authorized", payment(2, SagaEventType.PAYMENT_AUTHORIZED, "125.5000", null));
-        events.put("payment-settled", payment(3, SagaEventType.PAYMENT_SETTLED, "125.5000", null));
-        events.put("payment-declined", payment(4, SagaEventType.PAYMENT_DECLINED, "10000.0100",
+        events.put("payment-authorized", payment(2, SagaEventType.PAYMENT_AUTHORIZED, "125.5000", "AUTHORIZED", null));
+        events.put("payment-settled", payment(3, SagaEventType.PAYMENT_SETTLED, "125.5000", "SETTLED", null));
+        events.put("payment-declined", payment(4, SagaEventType.PAYMENT_DECLINED, "10000.0100", "DECLINED",
                 "The amount exceeds the authorization limit of 10000.00"));
-        events.put("payment-voided", payment(5, SagaEventType.PAYMENT_VOIDED, "125.5000", null));
-        events.put("payment-voided-after-decline", payment(6, SagaEventType.PAYMENT_VOIDED, "10000.0100",
+        events.put("payment-voided", payment(5, SagaEventType.PAYMENT_VOIDED, "125.5000", "VOIDED", null));
+        events.put("payment-voided-after-decline", payment(6, SagaEventType.PAYMENT_VOIDED, "10000.0100", "DECLINED",
                 "Nothing to void: the payment was declined"));
         events.put("payment-voided-without-payment", Optional.of(new SagaEvent(id(7), SagaEventType.PAYMENT_VOIDED, ORDER,
-                null, null, null, "Nothing to void: there is no payment for the order")));
-        events.put("payment-settlement-rejected", payment(8, SagaEventType.PAYMENT_SETTLEMENT_REJECTED, "125.5000",
+                null, null, null, "VOIDED", "Nothing to void: there is no payment for the order")));
+        events.put("payment-settlement-rejected", payment(8, SagaEventType.PAYMENT_SETTLEMENT_REJECTED, "125.5000", "VOIDED",
                 "The payment is VOIDED; only AUTHORIZED payments can be settled"));
-        events.put("payment-void-rejected", payment(9, SagaEventType.PAYMENT_VOID_REJECTED, "125.5000",
+        events.put("payment-void-rejected", payment(9, SagaEventType.PAYMENT_VOID_REJECTED, "125.5000", "SETTLED",
                 "The payment is already SETTLED and cannot be voided"));
+        events.put("payment-refunded", payment(17, SagaEventType.PAYMENT_REFUNDED, "125.5000", "REFUNDED", null));
+        events.put("payment-refund-rejected", payment(18, SagaEventType.PAYMENT_REFUND_REJECTED, "125.5000", "VOIDED",
+                "The payment is VOIDED; only SETTLED payments can be refunded"));
         // Made over the HTTP API, for no order.
         events.put("payment-created-over-http", Optional.empty());
         events.put("payment-authorized-over-http", Optional.empty());
         events.put("payment-settled-over-http", Optional.empty());
+        events.put("payment-refunded-over-http", Optional.empty());
         return events;
     }
 
@@ -79,12 +83,12 @@ class ConsumedEventsContractTest {
         });
     }
 
-    private static Optional<SagaEvent> payment(int n, SagaEventType type, String amount, String reason) {
-        return Optional.of(new SagaEvent(id(n), type, ORDER, PAYMENT_ID, new BigDecimal(amount), "USD", reason));
+    private static Optional<SagaEvent> payment(int n, SagaEventType type, String amount, String status, String reason) {
+        return Optional.of(new SagaEvent(id(n), type, ORDER, PAYMENT_ID, new BigDecimal(amount), "USD", status, reason));
     }
 
     private static Optional<SagaEvent> stock(int n, SagaEventType type, String reason) {
-        return Optional.of(new SagaEvent(id(n), type, ORDER, null, null, null, reason));
+        return Optional.of(new SagaEvent(id(n), type, ORDER, null, null, null, null, reason));
     }
 
     private static UUID id(int n) {

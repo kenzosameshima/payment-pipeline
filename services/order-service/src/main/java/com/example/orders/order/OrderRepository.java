@@ -23,7 +23,8 @@ public class OrderRepository {
 
     private static final String COLUMNS = """
             id, owner, idempotency_key, request_fingerprint, amount, currency, status, failure_reason, payment_id,
-            deadline_at, attempts, void_payment_pending, release_stock_pending, created_at, updated_at""";
+            deadline_at, attempts, void_payment_pending, release_stock_pending, refund_payment_pending, payment_taken,
+            payment_undo_failed, created_at, updated_at""";
 
     private final JdbcClient jdbc;
 
@@ -40,9 +41,10 @@ public class OrderRepository {
         return jdbc.sql("""
                         INSERT INTO orders (id, owner, idempotency_key, request_fingerprint, amount, currency, status, failure_reason,
                                             payment_id, deadline_at, attempts, void_payment_pending, release_stock_pending,
-                                            created_at, updated_at)
+                                            refund_payment_pending, payment_taken, payment_undo_failed, created_at, updated_at)
                         VALUES (:id, :owner, :key, :fingerprint, :amount, :currency, :status, :failureReason,
-                                :paymentId, :deadlineAt, :attempts, :voidPending, :releasePending, :createdAt, :updatedAt)
+                                :paymentId, :deadlineAt, :attempts, :voidPending, :releasePending,
+                                :refundPending, :paymentTaken, :undoFailed, :createdAt, :updatedAt)
                         ON CONFLICT (owner, idempotency_key) DO NOTHING
                         """)
                 .param("id", order.id())
@@ -58,6 +60,9 @@ public class OrderRepository {
                 .param("attempts", order.attempts())
                 .param("voidPending", order.voidPaymentPending())
                 .param("releasePending", order.releaseStockPending())
+                .param("refundPending", order.refundPaymentPending())
+                .param("paymentTaken", order.paymentTaken())
+                .param("undoFailed", order.paymentUndoFailed())
                 .param("createdAt", order.createdAt())
                 .param("updatedAt", order.updatedAt())
                 .update() == 1;
@@ -133,6 +138,8 @@ public class OrderRepository {
                         SET status = :status, failure_reason = :failureReason, payment_id = :paymentId,
                             deadline_at = :deadlineAt, attempts = :attempts,
                             void_payment_pending = :voidPending, release_stock_pending = :releasePending,
+                            refund_payment_pending = :refundPending, payment_taken = :paymentTaken,
+                            payment_undo_failed = :undoFailed,
                             updated_at = :updatedAt
                         WHERE id = :id
                         """)
@@ -143,6 +150,9 @@ public class OrderRepository {
                 .param("attempts", order.attempts())
                 .param("voidPending", order.voidPaymentPending())
                 .param("releasePending", order.releaseStockPending())
+                .param("refundPending", order.refundPaymentPending())
+                .param("paymentTaken", order.paymentTaken())
+                .param("undoFailed", order.paymentUndoFailed())
                 .param("updatedAt", order.updatedAt())
                 .param("id", order.id())
                 .update();
@@ -206,6 +216,9 @@ public class OrderRepository {
                 rs.getInt("attempts"),
                 rs.getBoolean("void_payment_pending"),
                 rs.getBoolean("release_stock_pending"),
+                rs.getBoolean("refund_payment_pending"),
+                rs.getBoolean("payment_taken"),
+                rs.getBoolean("payment_undo_failed"),
                 rs.getObject("created_at", OffsetDateTime.class),
                 rs.getObject("updated_at", OffsetDateTime.class));
     }

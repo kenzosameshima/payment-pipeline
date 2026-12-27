@@ -19,7 +19,8 @@ class ConsumedCommandsContractTest {
     private static final Map<String, PaymentCommand> EXPECTED = Map.of(
             "authorize-payment", new PaymentCommand(id(1), CommandType.AUTHORIZE_PAYMENT, ORDER, new BigDecimal("125.5000"), "USD"),
             "settle-payment", new PaymentCommand(id(2), CommandType.SETTLE_PAYMENT, ORDER, null, null),
-            "void-payment", new PaymentCommand(id(3), CommandType.VOID_PAYMENT, ORDER, null, null));
+            "void-payment", new PaymentCommand(id(3), CommandType.VOID_PAYMENT, ORDER, null, null),
+            "refund-payment", new PaymentCommand(id(6), CommandType.REFUND_PAYMENT, ORDER, null, null));
 
     private final PaymentCommandParser parser = new PaymentCommandParser(new ObjectMapper());
 

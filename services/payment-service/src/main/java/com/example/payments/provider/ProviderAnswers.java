@@ -59,6 +59,13 @@ public class ProviderAnswers {
                     events.record(PaymentEventType.PAYMENT_VOID_REJECTED, payment, answer.reason());
                 }
             }
+            case REFUND -> {
+                if (answer.approved()) {
+                    lifecycle.refund(payment);
+                } else {
+                    events.record(PaymentEventType.PAYMENT_REFUND_REJECTED, payment, answer.reason());
+                }
+            }
         }
     }
 

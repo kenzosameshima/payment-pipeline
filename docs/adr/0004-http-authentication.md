@@ -32,9 +32,9 @@ probes that ask for it have no token; the metrics need `metrics:read`.
 |-------|--------|
 | `orders:write` | Placing an order |
 | `orders:read` | Reading one's own orders |
-| `orders:operate` | Reading any order, listing orders by status, exporting them all, retrying or resolving an order that needs attention and reading what operators did |
+| `orders:operate` | Reading any order, listing orders by status, exporting them all, retrying or resolving an order that needs attention, refunding a paid one and reading what operators did |
 | `payments:write` | Creating a payment, authorizing one's own |
-| `payments:operate` | Settling a payment, authorizing anybody's, exporting them all |
+| `payments:operate` | Settling or refunding a payment, authorizing anybody's, exporting them all |
 | `stock:read` | Reading stock |
 | `stock:operate` | Reading and setting stock |
 | `ledger:read` | Reading the balances and the entries |

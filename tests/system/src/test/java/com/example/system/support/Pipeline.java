@@ -173,6 +173,19 @@ public final class Pipeline implements AutoCloseable {
         return Http.get(orders.url() + "/api/v1/orders/" + id, token("orders:read")).expect(200).json();
     }
 
+    void refundOrder(String id, String note) {
+        operate(id, "refund", Map.of("note", note));
+    }
+
+    /** Resolves an order that needs attention as CANCELLED, as an operator. */
+    public void cancelOrder(String id, String note) {
+        operate(id, "resolve", Map.of("status", "CANCELLED", "note", note));
+    }
+
+    private void operate(String id, String action, Map<String, String> body) {
+        Http.send("POST", orders.url() + "/api/v1/orders/" + id + "/" + action, token("orders:operate"), body, Map.of()).expect(200);
+    }
+
     void setStock(String sku, int available) {
         Http.send("PUT", inventory.url() + "/api/v1/stock/" + sku, token("stock:operate"), Map.of("available", available), Map.of()).expect(200);
     }
@@ -189,7 +202,7 @@ public final class Pipeline implements AutoCloseable {
     public JsonNode atProvider(String paymentId) {
         Http.Response response = Http.get(provider.url() + "/v1/payments/" + paymentId, null);
         return response.status() == 404
-                ? Http.JSON.valueToTree(Map.of("status", "NONE", "authorizations", 0, "captures", 0, "voids", 0))
+                ? Http.JSON.valueToTree(Map.of("status", "NONE", "authorizations", 0, "captures", 0, "refunds", 0, "voids", 0))
                 : response.expect(200).json();
     }
 

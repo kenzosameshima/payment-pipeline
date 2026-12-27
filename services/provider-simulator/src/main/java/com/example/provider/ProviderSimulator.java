@@ -17,6 +17,7 @@ import java.util.Deque;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.ExecutorService;
@@ -31,6 +32,7 @@ import java.util.concurrent.Executors;
  * POST /v1/authorizations  {"paymentId", "amount", "currency"}   an amount of exactly 402 is refused
  * POST /v1/captures        {"paymentId"}
  * POST /v1/voids           {"paymentId"}
+ * POST /v1/refunds         {"paymentId"}   the whole amount, once, of a captured payment
  * GET  /v1/payments/{id}   what the provider holds, and how many times it did each thing
  * GET  /v1/payments?after=&limit=   the same for all payments, in pages ordered by id
  * POST /simulator/faults   {"fault": "LOSE_RESPONSE", "count": 1}   for the next requests to /v1
@@ -50,6 +52,7 @@ public final class ProviderSimulator implements AutoCloseable {
         String currency;
         int authorizations;
         int captures;
+        int refunds;
         int voids;
     }
 
@@ -133,7 +136,7 @@ public final class ProviderSimulator implements AutoCloseable {
         JsonNode request = json.readTree(exchange.getRequestBody());
         return switch (route) {
             case "POST /simulator/faults" -> addFaults(request);
-            case "POST /v1/authorizations", "POST /v1/captures", "POST /v1/voids" ->
+            case "POST /v1/authorizations", "POST /v1/captures", "POST /v1/voids", "POST /v1/refunds" ->
                     operate(route, request, exchange.getRequestHeaders().getFirst("Idempotency-Key"));
             default -> error(404, "No such route");
         };
@@ -176,6 +179,7 @@ public final class ProviderSimulator implements AutoCloseable {
         return switch (route) {
             case "POST /v1/authorizations" -> authorize(held, request);
             case "POST /v1/captures" -> capture(held);
+            case "POST /v1/refunds" -> refund(held);
             default -> voidPayment(held);
         };
     }
@@ -204,9 +208,18 @@ public final class ProviderSimulator implements AutoCloseable {
         return approved();
     }
 
+    private Answer refund(Held held) {
+        if (!held.status.equals("CAPTURED")) {
+            return refused("There is no capture to refund: the payment is " + held.status);
+        }
+        held.status = "REFUNDED";
+        held.refunds++;
+        return approved();
+    }
+
     private Answer voidPayment(Held held) {
-        if (held.status.equals("CAPTURED")) {
-            return refused("The payment is already captured");
+        if (held.status.equals("CAPTURED") || held.status.equals("REFUNDED")) {
+            return refused("The payment is already " + held.status.toLowerCase(Locale.ROOT));
         }
         if (held.status.equals("AUTHORIZED")) {
             held.voids++;
@@ -248,6 +261,7 @@ public final class ProviderSimulator implements AutoCloseable {
         body.put("currency", held.currency);
         body.put("authorizations", held.authorizations);
         body.put("captures", held.captures);
+        body.put("refunds", held.refunds);
         body.put("voids", held.voids);
         return body;
     }

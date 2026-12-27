@@ -28,9 +28,9 @@ import java.util.Optional;
  * fails after the claim, it rolls back with the rest, so a retry can still apply the command; if it succeeds, a
  * duplicate finds the claim and does nothing.
  *
- * Commands are also idempotent by state, and the ones a sender retries (settle and void) always answer: a settle
- * for a payment that is already SETTLED, or a void for one that is already VOIDED or DECLINED, changes nothing and
- * acknowledges again. A void for an order that has no payment is acknowledged too, and remembered, so that an
+ * Commands are also idempotent by state, and the ones a sender retries (settle, void and refund) always answer: a
+ * settle for a payment that is already SETTLED, a void for one that is already VOIDED or DECLINED, or a refund for one
+ * that is already REFUNDED, changes nothing and acknowledges again. A void for an order that has no payment is acknowledged too, and remembered, so that an
  * authorization arriving after its own cancellation does nothing.
  * A sender retries when it has not heard back, and it may not have heard because the first
  * answer was late or reached it in a state that no longer wanted it; answering again lets it converge instead of
@@ -50,11 +50,11 @@ public class PaymentCommandHandler {
         VOIDED,
         /** The command could not be applied to the payment's state; a rejection event was published. */
         REJECTED,
-        /** The payment is already in the state the command asks for; nothing changed. A settle or void is acknowledged again. */
+        /** The payment is already in the state the command asks for; nothing changed. A settle, void or refund is acknowledged again. */
         ALREADY_DONE,
         /** This exact command was applied before; nothing changed. */
         DUPLICATE,
-        /** There is no payment to settle for the order. Commands of one order are applied in order, so this means the sender is wrong. */
+        /** There is no payment to settle or refund for the order. Commands of one order are applied in order, so this means the sender is wrong. */
         PAYMENT_NOT_FOUND
     }
 
@@ -93,6 +93,7 @@ public class PaymentCommandHandler {
             case AUTHORIZE_PAYMENT -> authorize(command);
             case SETTLE_PAYMENT -> settle(command);
             case VOID_PAYMENT -> voidPayment(command);
+            case REFUND_PAYMENT -> refund(command);
         };
     }
 
@@ -149,8 +150,8 @@ public class PaymentCommandHandler {
             case CREATED, AUTHORIZED -> voidUnsettled(payment);
             case VOIDED -> acknowledge(PaymentEventType.PAYMENT_VOIDED, payment, null);
             case DECLINED -> acknowledge(PaymentEventType.PAYMENT_VOIDED, payment, "Nothing to void: the payment was declined");
-            case SETTLED -> reject(PaymentEventType.PAYMENT_VOID_REJECTED, payment,
-                    "The payment is already SETTLED and cannot be voided");
+            case SETTLED, REFUNDED -> reject(PaymentEventType.PAYMENT_VOID_REJECTED, payment,
+                    "The payment is already " + payment.getStatus() + " and cannot be voided");
         };
     }
 
@@ -166,6 +167,29 @@ public class PaymentCommandHandler {
             return Outcome.VOIDED;
         }
         requests.voidPayment(payment);
+        return Outcome.REQUESTED;
+    }
+
+    private Outcome refund(PaymentCommand command) {
+        Optional<Payment> found = payments.lockByOrderId(command.orderId());
+        if (found.isEmpty()) {
+            return notFound(command);
+        }
+        Payment payment = found.get();
+        return switch (payment.getStatus()) {
+            case SETTLED -> refundSettled(command, payment);
+            case REFUNDED -> acknowledge(PaymentEventType.PAYMENT_REFUNDED, payment, null);
+            default -> reject(PaymentEventType.PAYMENT_REFUND_REJECTED, payment,
+                    "The payment is " + payment.getStatus() + "; only SETTLED payments can be refunded");
+        };
+    }
+
+    private Outcome refundSettled(PaymentCommand command, Payment payment) {
+        Optional<ProviderOperation> asked = operations.find(payment.getId(), Kind.REFUND);
+        if (asked.isPresent()) {
+            return askedBefore(asked.get(), PaymentEventType.PAYMENT_REFUND_REJECTED, payment);
+        }
+        requests.refund(payment, command.commandId().toString(), null);
         return Outcome.REQUESTED;
     }
 

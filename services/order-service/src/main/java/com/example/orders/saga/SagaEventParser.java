@@ -2,6 +2,7 @@ package com.example.orders.saga;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.stereotype.Component;
 
@@ -17,15 +18,16 @@ import java.util.UUID;
  * for no order at all), so "not mine" is an ordinary answer, not an error: an unknown event type, or an event
  * without an order id, is skipped. The merchant reference of a payment is never taken for an order id: a caller of
  * the HTTP API can write anything there. A message that cannot be read at all, has no event id to deduplicate on, or
- * says an order was paid without saying which payment and how much, is malformed.
+ * says an order was paid or refunded without saying which payment and how much, is malformed.
  * Unknown fields are ignored, so producers can add fields.
  */
 @Component
 public class SagaEventParser {
 
+    /** The status is read as it comes: a new one, or none, must not make an event unreadable. */
     @JsonIgnoreProperties(ignoreUnknown = true)
     private record Raw(UUID eventId, String eventType, UUID orderId, UUID paymentId,
-                       BigDecimal amount, String currency, String reason) {
+                       BigDecimal amount, String currency, JsonNode status, String reason) {
     }
 
     private final ObjectMapper objectMapper;
@@ -60,11 +62,15 @@ public class SagaEventParser {
         if (raw.orderId() == null) {
             return Optional.empty();
         }
-        boolean paid = type.get() == SagaEventType.PAYMENT_AUTHORIZED || type.get() == SagaEventType.PAYMENT_SETTLED;
-        if (paid && (raw.paymentId() == null || raw.amount() == null || raw.currency() == null)) {
+        boolean compared = switch (type.get()) {
+            case PAYMENT_AUTHORIZED, PAYMENT_SETTLED, PAYMENT_REFUNDED -> true;
+            default -> false;
+        };
+        if (compared && (raw.paymentId() == null || raw.amount() == null || raw.currency() == null)) {
             throw new MalformedEventException("A " + raw.eventType() + " event needs a paymentId, an amount and a currency (event "
                     + raw.eventId() + ")", null);
         }
-        return Optional.of(new SagaEvent(raw.eventId(), type.get(), raw.orderId(), raw.paymentId(), raw.amount(), raw.currency(), raw.reason()));
+        return Optional.of(new SagaEvent(raw.eventId(), type.get(), raw.orderId(), raw.paymentId(), raw.amount(), raw.currency(),
+                raw.status() != null && raw.status().isTextual() ? raw.status().textValue() : null, raw.reason()));
     }
 }

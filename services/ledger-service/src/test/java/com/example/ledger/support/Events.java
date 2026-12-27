@@ -36,6 +36,10 @@ public final class Events {
         return event(eventId, PaymentEvent.PAYMENT_SETTLED, paymentId, amount, currency);
     }
 
+    public static PaymentEvent refunded(UUID eventId, UUID paymentId, String amount, String currency) {
+        return event(eventId, PaymentEvent.PAYMENT_REFUNDED, paymentId, amount, currency);
+    }
+
     /** A random currency code, so tests sharing a database never touch the same balance row. */
     public static String randomCurrency() {
         char[] code = new char[3];

@@ -3,9 +3,11 @@ package com.example.payments.commands;
 import com.example.messaging.outbox.OutboxWriter;
 import com.example.payments.commands.PaymentCommandHandler.Outcome;
 import com.example.payments.provider.ProviderWorker;
+import com.example.payments.repository.RefundRequests;
 import com.example.payments.support.Commands;
 import com.example.payments.support.PostgresTestConfig;
 import com.jayway.jsonpath.JsonPath;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -48,8 +50,14 @@ class PaymentCommandHandlerTest {
     @Autowired
     private JdbcTemplate jdbc;
 
+    @Autowired
+    private MeterRegistry meters;
+
     @MockitoSpyBean
     private OutboxWriter outbox;
+
+    @MockitoSpyBean
+    private RefundRequests refundRequests;
 
     // ---- authorization ------------------------------------------------------------------------------------
 
@@ -243,6 +251,118 @@ class PaymentCommandHandlerTest {
         assertThat(JsonPath.<String>read(lastEvent(orderId), "$.reason")).contains("already SETTLED");
     }
 
+    // ---- refunds ---------------------------------------------------------------------------------------------
+
+    @Test
+    void refundsASettledPayment() {
+        UUID orderId = settled();
+        double refundsBefore = meters.counter("payments.transitions", "status", "REFUNDED").count();
+        double callsBefore = meters.counter("payments.provider.calls", "kind", "REFUND", "outcome", "approved").count();
+
+        assertThat(handle(Commands.refund(orderId))).isEqualTo(Outcome.REQUESTED);
+
+        assertThat(paymentOf(orderId).get("status")).isEqualTo("REFUNDED");
+        assertThat(eventTypes(orderId)).containsExactly("PaymentCreated", "PaymentAuthorized", "PaymentSettled", "PaymentRefunded");
+        assertThat(JsonPath.<String>read(lastEvent(orderId), "$.status")).isEqualTo("REFUNDED");
+        assertThat(lastEvent(orderId)).doesNotContain("reason");
+        assertThat(meters.counter("payments.transitions", "status", "REFUNDED").count() - refundsBefore).isEqualTo(1);
+        assertThat(meters.counter("payments.provider.calls", "kind", "REFUND", "outcome", "approved").count() - callsBefore).isEqualTo(1);
+    }
+
+    @Test
+    void refundingARefundedPaymentChangesNothingButAcknowledgesAgain() {
+        UUID orderId = refunded();
+
+        assertThat(handle(Commands.refund(orderId))).isEqualTo(Outcome.ALREADY_DONE);
+
+        assertThat(paymentOf(orderId).get("status")).isEqualTo("REFUNDED");
+        assertThat(eventTypes(orderId)).as("a sender that retried hears the outcome again").endsWith("PaymentSettled", "PaymentRefunded", "PaymentRefunded");
+    }
+
+    @Test
+    void keepsTheCommandThatAskedForARefundAndNoOther() {
+        UUID orderId = settled();
+        PaymentCommand first = Commands.refund(orderId);
+        handler.handle(first);
+        handler.handle(Commands.refund(orderId)); // while the provider is being asked
+        handle(Commands.refund(orderId));         // and after it answered: neither asks for anything
+
+        assertThat(refundRequestsOf(orderId)).singleElement().satisfies(request -> {
+            assertThat(request.get("requested_by")).isEqualTo(first.commandId().toString());
+            assertThat(request.get("reason")).as("a command carries none").isNull();
+            assertThat(request.get("requested_at")).isNotNull();
+        });
+    }
+
+    /** Without a record of who asked, the provider must not be asked either. */
+    @Test
+    void nothingIsAskedOfTheProviderIfWhoAskedCannotBeKept() {
+        UUID orderId = settled();
+        PaymentCommand command = Commands.refund(orderId);
+        doThrow(new IllegalStateException("cannot be kept")).doCallRealMethod().when(refundRequests).add(any(), any(), any());
+
+        assertThatThrownBy(() -> handle(command)).hasMessageContaining("cannot be kept");
+
+        assertThat(worker.runReady()).isZero();
+        assertThat(paymentOf(orderId).get("status")).isEqualTo("SETTLED");
+        assertThat(handle(command)).as("the command can still be applied").isEqualTo(Outcome.REQUESTED);
+        assertThat(paymentOf(orderId).get("status")).isEqualTo("REFUNDED");
+    }
+
+    @Test
+    void aRejectedRefundLeavesNoRequestBehind() {
+        UUID orderId = authorized();
+
+        assertThat(handle(Commands.refund(orderId))).isEqualTo(Outcome.REJECTED);
+
+        assertThat(refundRequestsOf(orderId)).isEmpty();
+    }
+
+    @Test
+    void aRedeliveredRefundIsAppliedOnce() {
+        UUID orderId = settled();
+        PaymentCommand command = Commands.refund(orderId);
+
+        assertThat(List.of(handle(command), handle(command))).containsExactly(Outcome.REQUESTED, Outcome.DUPLICATE);
+
+        assertThat(eventTypes(orderId)).endsWith("PaymentSettled", "PaymentRefunded");
+    }
+
+    @Test
+    void refusesToRefundAPaymentThatIsNotSettledAndSaysSo() {
+        UUID declined = UUID.randomUUID();
+        handle(Commands.authorize(declined, "99999", "USD"));
+        UUID voided = authorized();
+        handle(Commands.voidPayment(voided));
+        UUID authorized = authorized();
+        UUID created = UUID.randomUUID();
+        handler.handle(Commands.authorize(created, "100", "USD")); // and the provider is not asked yet
+
+        Map.of(created, "CREATED", declined, "DECLINED", voided, "VOIDED", authorized, "AUTHORIZED").forEach((orderId, status) -> {
+            assertThat(handler.handle(Commands.refund(orderId))).as(status).isEqualTo(Outcome.REJECTED);
+            assertThat(paymentOf(orderId).get("status")).as("the state is untouched").isEqualTo(status);
+            assertThat(eventTypes(orderId)).endsWith("PaymentRefundRejected");
+            assertThat(JsonPath.<String>read(lastEvent(orderId), "$.status")).isEqualTo(status);
+            assertThat(JsonPath.<String>read(lastEvent(orderId), "$.reason"))
+                    .isEqualTo("The payment is " + status + "; only SETTLED payments can be refunded");
+        });
+    }
+
+    @Test
+    void refusesToSettleOrVoidARefundedPaymentAndSaysSo() {
+        UUID orderId = refunded();
+
+        assertThat(handle(Commands.settle(orderId))).isEqualTo(Outcome.REJECTED);
+        assertThat(eventTypes(orderId)).endsWith("PaymentRefunded", "PaymentSettlementRejected");
+        assertThat(JsonPath.<String>read(lastEvent(orderId), "$.reason")).contains("REFUNDED").contains("only AUTHORIZED");
+
+        assertThat(handle(Commands.voidPayment(orderId))).isEqualTo(Outcome.REJECTED);
+        assertThat(eventTypes(orderId)).endsWith("PaymentSettlementRejected", "PaymentVoidRejected");
+        assertThat(JsonPath.<String>read(lastEvent(orderId), "$.reason")).isEqualTo("The payment is already REFUNDED and cannot be voided");
+
+        assertThat(paymentOf(orderId).get("status")).isEqualTo("REFUNDED");
+    }
+
     // ---- no payment ------------------------------------------------------------------------------------------
 
     @Test
@@ -250,6 +370,15 @@ class PaymentCommandHandlerTest {
         UUID orderId = UUID.randomUUID();
 
         assertThat(handle(Commands.settle(orderId))).isEqualTo(Outcome.PAYMENT_NOT_FOUND);
+
+        assertThat(paymentCount(orderId)).isZero();
+    }
+
+    @Test
+    void refundingAnOrderWithoutAPaymentChangesNothing() {
+        UUID orderId = UUID.randomUUID();
+
+        assertThat(handle(Commands.refund(orderId))).isEqualTo(Outcome.PAYMENT_NOT_FOUND);
 
         assertThat(paymentCount(orderId)).isZero();
     }
@@ -287,6 +416,22 @@ class PaymentCommandHandlerTest {
         UUID orderId = UUID.randomUUID();
         assertThat(handle(Commands.authorize(orderId, "100", "USD"))).isEqualTo(Outcome.REQUESTED);
         return orderId;
+    }
+
+    private UUID settled() {
+        UUID orderId = authorized();
+        assertThat(handle(Commands.settle(orderId))).isEqualTo(Outcome.REQUESTED);
+        return orderId;
+    }
+
+    private UUID refunded() {
+        UUID orderId = settled();
+        assertThat(handle(Commands.refund(orderId))).isEqualTo(Outcome.REQUESTED);
+        return orderId;
+    }
+
+    private List<Map<String, Object>> refundRequestsOf(UUID orderId) {
+        return jdbc.queryForList("SELECT r.* FROM payment_refund_requests r JOIN payments p ON p.id = r.payment_id WHERE p.order_id = ?", orderId);
     }
 
     private Map<String, Object> paymentOf(UUID orderId) {

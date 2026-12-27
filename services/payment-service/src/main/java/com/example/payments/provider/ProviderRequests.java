@@ -5,8 +5,10 @@ import com.example.payments.domain.Payment;
 import com.example.payments.domain.PaymentStatus;
 import com.example.payments.provider.ProviderOperation.Kind;
 import com.example.payments.repository.PaymentRepository;
+import com.example.payments.repository.RefundRequests;
 import com.example.payments.service.PaymentLifecycle;
 import com.example.payments.service.exception.InvalidPaymentStateException;
+import com.example.payments.service.exception.PaymentNotRefundableException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -21,12 +23,15 @@ public class ProviderRequests {
 
     private final ProviderOperations operations;
     private final PaymentRepository payments;
+    private final RefundRequests refundRequests;
     private final PaymentLifecycle lifecycle;
     private final PaymentProperties properties;
 
-    public ProviderRequests(ProviderOperations operations, PaymentRepository payments, PaymentLifecycle lifecycle, PaymentProperties properties) {
+    public ProviderRequests(ProviderOperations operations, PaymentRepository payments, RefundRequests refundRequests,
+                            PaymentLifecycle lifecycle, PaymentProperties properties) {
         this.operations = operations;
         this.payments = payments;
+        this.refundRequests = refundRequests;
         this.lifecycle = lifecycle;
         this.properties = properties;
     }
@@ -48,6 +53,24 @@ public class ProviderRequests {
     /** Asks for a void. It waits behind whatever the provider has not answered yet, because that decides what there is to undo. */
     public Payment voidPayment(Payment payment) {
         return request(payment, Kind.VOID, "The payment is already being voided");
+    }
+
+    /**
+     * Asks for the whole amount to be given back, and keeps who wanted that and why.
+     *
+     * @param requestedBy the subject of the caller's token, or the id of the command
+     * @param reason      null for a command, which carries none
+     */
+    public Payment refund(Payment payment, String requestedBy, String reason) {
+        if (payment.getStatus() != PaymentStatus.SETTLED) {
+            throw new PaymentNotRefundableException("Only SETTLED payments can be refunded");
+        }
+        if (operations.find(payment.getId(), Kind.REFUND).isPresent()) {
+            throw new PaymentNotRefundableException("The payment's refund was already asked for");
+        }
+        operations.add(payment.getId(), Kind.REFUND);
+        refundRequests.add(payment.getId(), requestedBy, reason);
+        return payment;
     }
 
     private Payment request(Payment payment, Kind kind, String already) {

@@ -8,6 +8,7 @@ import org.slf4j.LoggerFactory;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -34,6 +35,7 @@ public final class Orders {
     private final int stock;
     private final long deadLettersBefore;
     private final List<Placed> placed = new ArrayList<>();
+    private final Set<String> refunded = new HashSet<>();
 
     public Orders(Pipeline pipeline, int stock) {
         this.pipeline = pipeline;
@@ -69,6 +71,12 @@ public final class Orders {
 
     public String status(String id) {
         return pipeline.order(id).path("status").asText();
+    }
+
+    /** Refunds the order as an operator. From then on its money must have been taken once and given back once. */
+    public void refund(String id) {
+        pipeline.refundOrder(id, "Asked for by a system test");
+        refunded.add(id);
     }
 
     /** The payment the order was authorized with. */
@@ -123,7 +131,10 @@ public final class Orders {
             JsonNode known = pipeline.order(order.id());
             String status = known.path("status").asText();
             softly.assertThat(status).as("status of order %s", order.id()).isIn(FINAL);
-            if (status.equals("CONFIRMED")) {
+            if (refunded.contains(order.id())) {
+                softly.assertThat(status).as("status of refunded order %s", order.id()).isEqualTo("CANCELLED");
+                checkRefunded(softly, order, known.path("paymentId").asText());
+            } else if (status.equals("CONFIRMED")) {
                 confirmedQuantity += order.quantity();
                 checkConfirmed(softly, order, known.path("paymentId").asText());
             } else {
@@ -148,10 +159,23 @@ public final class Orders {
         softly.assertThat(held.path("captures").asInt()).as("captures of %s", name).isEqualTo(1);
         softly.assertThat(held.path("authorizations").asInt()).as("authorizations of %s", name).isEqualTo(1);
         softly.assertThat(held.path("voids").asInt()).as("voids of %s", name).isZero();
+        softly.assertThat(held.path("refunds").asInt()).as("refunds of %s", name).isZero();
         softly.assertThat(payments(order)).as("payments of %s", name)
                 .containsExactly(Map.of("id", paymentId, "status", "SETTLED", "amount", amount));
         softly.assertThat(ledgerEntries(order)).as("ledger entries of %s", name)
                 .containsExactly(Map.of("payment_id", paymentId, "amount", amount));
+    }
+
+    private void checkRefunded(SoftAssertions softly, Placed order, String paymentId) {
+        String name = "refunded order " + order.id();
+        BigDecimal amount = new BigDecimal(order.amount()).setScale(4);
+        JsonNode held = pipeline.atProvider(paymentId);
+        softly.assertThat(held.path("captures").asInt()).as("captures of %s", name).isEqualTo(1);
+        softly.assertThat(held.path("refunds").asInt()).as("refunds of %s", name).isEqualTo(1);
+        softly.assertThat(payments(order)).as("payments of %s", name)
+                .containsExactly(Map.of("id", paymentId, "status", "REFUNDED", "amount", amount));
+        softly.assertThat(ledgerEntries(order)).as("ledger entries of %s", name).containsExactlyInAnyOrder(
+                Map.of("payment_id", paymentId, "amount", amount), Map.of("payment_id", paymentId, "amount", amount.negate()));
     }
 
     private void checkNotCharged(SoftAssertions softly, Placed order, String status) {

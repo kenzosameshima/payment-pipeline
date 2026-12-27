@@ -73,9 +73,9 @@ final class Comparison {
             }
         }
         for (Payment payment : snapshot.payments()) {
-            if (payment.status() == PaymentStatus.SETTLED && payment.orderId() != null && !ordersById.containsKey(payment.orderId())) {
+            if (payment.status().wasSettled() && payment.orderId() != null && !ordersById.containsKey(payment.orderId())) {
                 report(Code.SETTLED_FOR_UNKNOWN_ORDER, payment.orderId(), payment.id(),
-                        "The payment is SETTLED for an order that the order service does not know.", payment.updatedAt());
+                        "The payment is " + payment.status() + " for an order that the order service does not know.", payment.updatedAt());
             }
         }
     }
@@ -102,8 +102,10 @@ final class Comparison {
                 }
             }
             default -> {
-                if (settled) {
-                    reportOrder(Code.ORDER_UNFINISHED_BUT_SETTLED, order, payment, "The payment is SETTLED, but its order is still " + order.status() + ".");
+                // Refunded counts too: the order should have ended CANCELLED.
+                if (payment != null && payment.status().wasSettled()) {
+                    reportOrder(Code.ORDER_UNFINISHED_BUT_SETTLED, order, payment,
+                            "The payment is " + payment.status() + ", but its order is still " + order.status() + ".");
                 }
             }
         }
@@ -136,7 +138,7 @@ final class Comparison {
         for (LedgerEntry entry : snapshot.entries()) {
             entriesByPayment.put(entry.paymentId(), entry);
             Payment payment = paymentsById.get(entry.paymentId());
-            if (payment == null || payment.status() != PaymentStatus.SETTLED) {
+            if (payment == null || !payment.status().wasSettled()) {
                 report(Code.LEDGER_ENTRY_NOT_SETTLED, payment == null ? null : payment.orderId(), entry.paymentId(),
                         "The ledger has an entry of " + entry.money() + ", but "
                                 + (payment == null ? "the payment service does not know the payment." : "the payment is " + payment.status() + "."),
@@ -144,17 +146,34 @@ final class Comparison {
             }
         }
         for (Payment payment : snapshot.payments()) {
-            if (payment.status() != PaymentStatus.SETTLED) {
+            if (!payment.status().wasSettled()) {
                 continue;
             }
             LedgerEntry entry = entriesByPayment.get(payment.id());
             if (entry == null) {
-                reportPayment(Code.SETTLED_NOT_IN_LEDGER, payment, "The payment is SETTLED, but the ledger has no entry for it.");
-            } else if (!entry.money().isSameAs(payment.money())) {
-                report(Code.LEDGER_AMOUNT_MISMATCH, payment.orderId(), payment.id(),
-                        "The payment was settled for " + payment.money() + ", but the ledger has " + entry.money() + ".",
-                        payment.updatedAt(), entry.recordedAt());
+                reportPayment(Code.SETTLED_NOT_IN_LEDGER, payment, "The payment is " + payment.status() + ", but the ledger has no entry for it.");
+            } else {
+                if (!entry.money().isSameAs(payment.money())) {
+                    reportEntry(Code.LEDGER_AMOUNT_MISMATCH, payment, entry,
+                            "The payment was settled for " + payment.money() + ", but the ledger has " + entry.money() + ".");
+                }
+                checkRefund(payment, entry);
             }
+        }
+    }
+
+    /** Only whole payments are refunded, so the ledger has given back all of it or nothing. */
+    private void checkRefund(Payment payment, LedgerEntry entry) {
+        if (payment.status() == PaymentStatus.SETTLED) {
+            if (entry.refunded().signum() != 0) {
+                reportEntry(Code.LEDGER_REFUND_NOT_REFUNDED, payment, entry,
+                        "The payment is SETTLED, but the ledger has " + entry.refunded() + " " + entry.money().currency() + " refunded.");
+            }
+        } else if (entry.refunded().signum() == 0) {
+            reportEntry(Code.REFUND_NOT_IN_LEDGER, payment, entry, "The payment is REFUNDED, but the ledger has nothing refunded.");
+        } else if (entry.refunded().compareTo(payment.money().amount()) != 0) {
+            reportEntry(Code.LEDGER_REFUND_MISMATCH, payment, entry, "The payment of " + payment.money()
+                    + " is REFUNDED, but the ledger has " + entry.refunded() + " " + entry.money().currency() + " refunded.");
         }
     }
 
@@ -189,6 +208,10 @@ final class Comparison {
                 report(Code.CAPTURED_MORE_THAN_ONCE, payment == null ? null : payment.orderId(), held.paymentId(),
                         "The provider captured the payment " + held.captures() + " times.", changed(payment));
             }
+            if (held.refunds() > 1) {
+                report(Code.REFUNDED_MORE_THAN_ONCE, payment == null ? null : payment.orderId(), held.paymentId(),
+                        "The provider refunded the payment " + held.refunds() + " times.", changed(payment));
+            }
         }
         for (Payment payment : snapshot.payments()) {
             checkMoneyAtProvider(payment, heldByPayment.get(payment.id()));
@@ -200,7 +223,14 @@ final class Comparison {
         String butThere = held == null ? ", but the provider does not know it." : ", but the provider has it as " + there + ".";
         String here = "The payment is " + payment.status();
 
-        if (payment.status() == PaymentStatus.SETTLED && there != ProviderStatus.CAPTURED) {
+        // Refunds come first: money that was, or should have been, given back is not merely captured or not.
+        if (payment.status() == PaymentStatus.REFUNDED && there != ProviderStatus.REFUNDED) {
+            reportPayment(Code.NOT_REFUNDED_AT_PROVIDER, payment, here + butThere);
+        } else if (payment.status() == PaymentStatus.REFUNDED && held.refunds() == 0) {
+            reportPayment(Code.NOT_REFUNDED_AT_PROVIDER, payment, here + ", but the provider never refunded it.");
+        } else if (payment.status() != PaymentStatus.REFUNDED && there == ProviderStatus.REFUNDED) {
+            reportPayment(Code.REFUNDED_ONLY_AT_PROVIDER, payment, here + butThere);
+        } else if (payment.status() == PaymentStatus.SETTLED && there != ProviderStatus.CAPTURED) {
             reportPayment(Code.SETTLED_NOT_CAPTURED, payment, here + butThere);
         } else if (payment.status() != PaymentStatus.SETTLED && there == ProviderStatus.CAPTURED) {
             reportPayment(Code.CAPTURED_NOT_SETTLED, payment, here + butThere);
@@ -208,6 +238,8 @@ final class Comparison {
             reportPayment(Code.NOT_HELD_AT_PROVIDER, payment, here + butThere);
         } else if (payment.status() != PaymentStatus.AUTHORIZED && there == ProviderStatus.AUTHORIZED) {
             reportPayment(Code.STILL_HELD_AT_PROVIDER, payment, here + butThere);
+        } else if (payment.status().wasSettled() && held.captures() == 0) {
+            reportPayment(Code.SETTLED_NOT_CAPTURED, payment, here + ", but the provider never captured it.");
         }
         if (held != null && held.money() != null && !held.money().isSameAs(payment.money())) {
             reportPayment(Code.PROVIDER_AMOUNT_MISMATCH, payment, "The payment is for " + payment.money() + ", but the provider has it as " + held.money() + ".");
@@ -218,6 +250,10 @@ final class Comparison {
 
     private void reportOrder(Code code, Order order, Payment payment, String sentence) {
         report(code, order.id(), payment == null ? order.paymentId() : payment.id(), sentence, order.updatedAt(), changed(payment));
+    }
+
+    private void reportEntry(Code code, Payment payment, LedgerEntry entry, String sentence) {
+        report(code, payment.orderId(), payment.id(), sentence, payment.updatedAt(), entry.recordedAt());
     }
 
     private void reportPayment(Code code, Payment payment, String sentence) {

@@ -9,7 +9,7 @@ public enum OrderStatus {
     AWAITING_STOCK,
     /** Stock held, SettlePayment sent; waiting for the settlement. The point of no return: it is retried, never undone. */
     AWAITING_SETTLEMENT,
-    /** A step failed or timed out and the earlier ones are being undone; the pending flags say which are not confirmed. */
+    /** A step failed or timed out, or an operator refunds the order, and what was done is being undone; the pending flags say which are not confirmed. */
     CANCELLING,
     /** Paid and stocked. Finished. */
     CONFIRMED,

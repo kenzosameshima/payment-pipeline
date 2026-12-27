@@ -24,8 +24,13 @@ public record PaymentEvent(
         String status) {
 
     public static final String PAYMENT_SETTLED = "PaymentSettled";
+    public static final String PAYMENT_REFUNDED = "PaymentRefunded";
 
     public boolean isSettlement() {
         return PAYMENT_SETTLED.equals(eventType);
+    }
+
+    public boolean isRefund() {
+        return PAYMENT_REFUNDED.equals(eventType);
     }
 }

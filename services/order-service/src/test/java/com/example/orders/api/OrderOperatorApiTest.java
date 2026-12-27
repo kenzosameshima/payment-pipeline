@@ -28,7 +28,7 @@ import java.util.stream.Collectors;
 import static com.example.httpsecurity.test.TestTokens.as;
 import static org.assertj.core.api.Assertions.assertThat;
 
-/** What operators do over HTTP, against a real PostgreSQL: retry, resolve, read what was done, and export. */
+/** What operators do over HTTP, against a real PostgreSQL: retry, resolve, refund, read what was done, and export. */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "outbox.relay.enabled=false",
         "spring.kafka.listener.auto-startup=false",
@@ -104,6 +104,7 @@ class OrderOperatorApiTest {
     void anUnknownOrderIsNotFound() {
         assertThat(post(olga, UUID.randomUUID(), "retry", "{\"note\":\"n\"}").getStatusCode().value()).isEqualTo(404);
         assertThat(post(olga, UUID.randomUUID(), "resolve", resolution("CANCELLED")).getStatusCode().value()).isEqualTo(404);
+        assertThat(post(olga, UUID.randomUUID(), "refund", "{\"note\":\"n\"}").getStatusCode().value()).isEqualTo(404);
         assertThat(get(olga, UUID.randomUUID() + "/interventions").getStatusCode().value()).isEqualTo(404);
     }
 
@@ -138,6 +139,21 @@ class OrderOperatorApiTest {
 
         assertThat(refused.getStatusCode().value()).isEqualTo(409);
         assertThat(JsonPath.<String>read(refused.getBody(), "$.detail")).contains("being undone").contains("payment void");
+    }
+
+    @Test
+    void anOrderWhoseMoneyWasTakenIsRefundedBeforeItIsClosed() {
+        UUID orderId = placed();
+        saga.on(Events.paymentAuthorized(orderId, UUID.randomUUID()));
+        saga.on(Events.stockReservationFailed(orderId, "Insufficient stock"));
+        saga.on(Events.paymentVoidRejected(orderId, "The payment is already SETTLED and cannot be voided"));
+
+        ResponseEntity<String> refused = post(olga, orderId, "resolve", resolution("CANCELLED"));
+
+        assertThat(refused.getStatusCode().value()).isEqualTo(409);
+        assertThat(JsonPath.<String>read(refused.getBody(), "$.detail")).contains("refund it");
+        assertThat(post(olga, orderId, "refund", "{\"note\":\"charged by mistake\"}").getStatusCode().value()).isEqualTo(200);
+        saga.on(Events.paymentRefundRejected(orderId, "SETTLED", "The provider refused"));
         ResponseEntity<String> closed = post(olga, orderId, "resolve", resolution("CANCELLED"));
         assertThat(closed.getStatusCode().value()).isEqualTo(200);
         assertThat(JsonPath.<String>read(closed.getBody(), "$.status")).isEqualTo("CANCELLED");
@@ -153,6 +169,49 @@ class OrderOperatorApiTest {
             assertThat(post(olga, orderId, "resolve", body).getStatusCode().value()).as(body).isEqualTo(400);
         }
         assertThat(repository.findById(orderId).orElseThrow().status()).isEqualTo(OrderStatus.NEEDS_ATTENTION);
+    }
+
+    // ---- refund --------------------------------------------------------------------------------------------------
+
+    @Test
+    void anOperatorRefundsAConfirmedOrderOnce() {
+        UUID orderId = confirmed();
+
+        ResponseEntity<String> refunding = post(olga, orderId, "refund", "{\"note\":\"the customer sent it back\"}");
+
+        assertThat(refunding.getStatusCode().value()).isEqualTo(200);
+        assertThat(JsonPath.<String>read(refunding.getBody(), "$.status")).isEqualTo("CANCELLING");
+        assertThat(JsonPath.<String>read(refunding.getBody(), "$.failureReason")).isEqualTo("Refunded by an operator");
+        List<Map<String, Object>> interventions = JsonPath.read(get(olga, orderId + "/interventions").getBody(), "$");
+        assertThat(interventions).singleElement().satisfies(intervention -> assertThat(intervention)
+                .containsEntry("action", "REFUND").containsEntry("operator", "olga").containsEntry("note", "the customer sent it back")
+                .containsEntry("statusBefore", "CONFIRMED").containsEntry("statusAfter", "CANCELLING"));
+
+        ResponseEntity<String> again = post(olga, orderId, "refund", "{\"note\":\"again\"}");
+        assertThat(again.getStatusCode().value()).isEqualTo(409);
+        assertThat(JsonPath.<String>read(again.getBody(), "$.detail")).contains("CANCELLING");
+    }
+
+    @Test
+    void anOrderNotKnownToBePaidIsNotRefundedAndTheAnswerSaysWhy() {
+        UUID orderId = settlementUnanswered();
+
+        ResponseEntity<String> refused = post(olga, orderId, "refund", "{\"note\":\"to be safe\"}");
+
+        assertThat(refused.getStatusCode().value()).isEqualTo(409);
+        assertThat(JsonPath.<String>read(refused.getBody(), "$.detail")).contains("not known that the payment was taken");
+        assertThat(get(olga, orderId + "/interventions").getBody()).isEqualTo("[]");
+    }
+
+    @Test
+    void aRefundNeedsANoteThatFits() {
+        UUID orderId = confirmed();
+
+        for (String body : List.of("{}", "{\"note\":\"  \"}", "{\"note\":\"" + "n".repeat(501) + "\"}", "not json")) {
+            assertThat(post(olga, orderId, "refund", body).getStatusCode().value()).as(body).isEqualTo(400);
+        }
+        assertThat(repository.findById(orderId).orElseThrow().status()).isEqualTo(OrderStatus.CONFIRMED);
+        assertThat(post(olga, orderId, "refund", "{\"note\":\"" + "n".repeat(500) + "\"}").getStatusCode().value()).isEqualTo(200);
     }
 
     // ---- export --------------------------------------------------------------------------------------------------
@@ -224,13 +283,16 @@ class OrderOperatorApiTest {
     @Test
     void onlyOperatorsMayInterveneAndReadInterventions() {
         UUID orderId = settlementUnanswered();
+        UUID paid = confirmed();
 
         for (Map.Entry<TestRestTemplate, Integer> caller : Map.of(anonymous, 401, alice, 403).entrySet()) {
             assertThat(post(caller.getKey(), orderId, "retry", "{\"note\":\"mine\"}").getStatusCode().value()).isEqualTo(caller.getValue());
             assertThat(post(caller.getKey(), orderId, "resolve", resolution("CONFIRMED")).getStatusCode().value()).isEqualTo(caller.getValue());
+            assertThat(post(caller.getKey(), paid, "refund", "{\"note\":\"mine\"}").getStatusCode().value()).isEqualTo(caller.getValue());
             assertThat(get(caller.getKey(), orderId + "/interventions").getStatusCode().value()).isEqualTo(caller.getValue());
         }
         assertThat(repository.findById(orderId).orElseThrow().status()).isEqualTo(OrderStatus.NEEDS_ATTENTION);
+        assertThat(repository.findById(paid).orElseThrow().status()).isEqualTo(OrderStatus.CONFIRMED);
     }
 
     // ---- helpers ---------------------------------------------------------------------------------------------
@@ -242,6 +304,16 @@ class OrderOperatorApiTest {
                 {"items":[{"sku":"WIDGET-1","quantity":2}],"amount":"125.5","currency":"USD"}""";
         ResponseEntity<String> placed = alice.postForEntity("/api/v1/orders", new HttpEntity<>(body, headers), String.class);
         return UUID.fromString(JsonPath.read(placed.getBody(), "$.id"));
+    }
+
+    private UUID confirmed() {
+        UUID orderId = placed();
+        UUID paymentId = UUID.randomUUID();
+        saga.on(Events.paymentAuthorized(orderId, paymentId));
+        saga.on(Events.stockReserved(orderId));
+        saga.on(Events.paymentSettled(orderId, paymentId));
+        assertThat(repository.findById(orderId).orElseThrow().status()).isEqualTo(OrderStatus.CONFIRMED);
+        return orderId;
     }
 
     /** An order nobody knows whether it was paid: the settlement was not answered, and there are no retries here. */

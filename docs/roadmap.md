@@ -14,7 +14,9 @@ Each milestone is shippable on its own.
 5. **Failure-injection tests.** *(done, see [the system tests](../tests/system/README.md) and [ADR 0006](adr/0006-reconciliation.md))*
    Kill a service mid-flow, duplicate messages, broker and database downtime, reprocessing of dead letters,
    and a reconciliation of all services with the payment provider.
-6. **Observability and load testing.** OpenTelemetry traces across services, Grafana
+6. **Refunds and a double-entry ledger.** *(done, see [ADR 0007](adr/0007-double-entry-ledger.md) and [ADR 0003](adr/0003-order-saga.md))*
+   An operator gives the money of an order back, once and in full; every settlement and refund is an immutable, balanced entry.
+7. **Observability and load testing.** OpenTelemetry traces across services, Grafana
    dashboard, k6 run with one documented bottleneck and fix.
-7. **Write-up.** Architecture and sequence diagrams, trade-offs (saga vs 2PC,
+8. **Write-up.** Architecture and sequence diagrams, trade-offs (saga vs 2PC,
    at-least-once delivery plus idempotency).

@@ -75,6 +75,15 @@ class ComparisonTest {
         }
 
         @Test
+        void aConfirmedOrderDisagreesWithAPaymentThatWasRefunded() {
+            order(OrderStatus.CONFIRMED, "P1", "10", "USD", LONG_AGO);
+            payment("O1", PaymentStatus.REFUNDED, "10", "USD", LONG_AGO);
+
+            assertThat(compare().disagreements()).filteredOn(finding -> finding.code() == Code.ORDER_CONFIRMED_NOT_SETTLED)
+                    .extracting(Finding::sentence).containsExactly("The order is CONFIRMED, but its payment is REFUNDED.");
+        }
+
+        @Test
         void aConfirmedOrderNeedsAPaymentOfItsAmount() {
             settledPaymentIn("11", "USD");
             order(OrderStatus.CONFIRMED, "P1", "10", "USD", LONG_AGO);
@@ -116,6 +125,26 @@ class ComparisonTest {
             order(status, null, "10", "USD", LONG_AGO);
 
             assertDisagreements(Code.ORDER_UNFINISHED_BUT_SETTLED);
+        }
+
+        @ParameterizedTest
+        @EnumSource(value = OrderStatus.class, names = {"AWAITING_PAYMENT", "AWAITING_STOCK", "AWAITING_SETTLEMENT", "CANCELLING"})
+        void anOrderNeverHeardThatItsPaymentWasRefunded(OrderStatus status) {
+            payment("O1", PaymentStatus.REFUNDED, "10", "USD", LONG_AGO);
+            order(status, null, "10", "USD", LONG_AGO);
+
+            assertThat(compare().disagreements()).filteredOn(finding -> finding.code() == Code.ORDER_UNFINISHED_BUT_SETTLED)
+                    .extracting(Finding::sentence).containsExactly("The payment is REFUNDED, but its order is still " + status + ".");
+        }
+
+        @ParameterizedTest
+        @EnumSource(value = OrderStatus.class, names = {"CANCELLED", "REJECTED"})
+        void anUndoneOrderWhoseMoneyWasGivenBackIsAsIntended(OrderStatus status) {
+            payment("O1", PaymentStatus.REFUNDED, "10", "USD", LONG_AGO);
+            order(status, "P1", "10", "USD", LONG_AGO);
+
+            assertThat(compare().disagreements()).extracting(Finding::code)
+                    .doesNotContain(Code.ORDER_UNDONE_BUT_SETTLED, Code.ORDER_UNDONE_BUT_HELD, Code.ORDER_PAYMENT_MISMATCH);
         }
 
         /** It timed out before it heard of the payment, whose void nevertheless found it. */
@@ -163,6 +192,14 @@ class ComparisonTest {
             settledPaymentIn("10", "USD");
 
             assertDisagreements(Code.SETTLED_FOR_UNKNOWN_ORDER);
+        }
+
+        @Test
+        void aRefundedPaymentIsForAnOrderNobodyKnows() {
+            payment("O1", PaymentStatus.REFUNDED, "10", "USD", LONG_AGO);
+
+            assertThat(compare().disagreements()).filteredOn(finding -> finding.code() == Code.SETTLED_FOR_UNKNOWN_ORDER)
+                    .extracting(Finding::sentence).containsExactly("The payment is REFUNDED for an order that the order service does not know.");
         }
 
         @Test
@@ -286,6 +323,80 @@ class ComparisonTest {
         }
 
         @Test
+        void aRefundedPaymentKeepsItsEntry() {
+            payment(null, PaymentStatus.REFUNDED, "10", "USD", LONG_AGO);
+            refundedEntry("10.00", "10.000", "USD", LONG_AGO);
+
+            assertThat(compare().disagreements()).extracting(Finding::code).doesNotContain(Code.LEDGER_ENTRY_NOT_SETTLED,
+                    Code.SETTLED_NOT_IN_LEDGER, Code.LEDGER_AMOUNT_MISMATCH, Code.REFUND_NOT_IN_LEDGER, Code.LEDGER_REFUND_MISMATCH);
+        }
+
+        @Test
+        void aRefundedPaymentHasToBeInTheLedger() {
+            payment(null, PaymentStatus.REFUNDED, "10", "USD", LONG_AGO);
+
+            assertThat(compare().disagreements()).filteredOn(finding -> finding.code() == Code.SETTLED_NOT_IN_LEDGER)
+                    .extracting(Finding::sentence).containsExactly("The payment is REFUNDED, but the ledger has no entry for it.");
+        }
+
+        @Test
+        void theLedgerHasTheAmountThatWasRefundedLater() {
+            payment(null, PaymentStatus.REFUNDED, "10", "USD", LONG_AGO);
+            refundedEntry("10.01", "10", "USD", LONG_AGO);
+
+            assertThat(compare().disagreements()).extracting(Finding::code).contains(Code.LEDGER_AMOUNT_MISMATCH);
+        }
+
+        @Test
+        void theLedgerHasTheRefund() {
+            payment(null, PaymentStatus.REFUNDED, "10", "USD", LONG_AGO);
+            refundedEntry("10", "0.0000", "USD", LONG_AGO);
+
+            assertThat(compare().disagreements()).filteredOn(finding -> finding.code() == Code.REFUND_NOT_IN_LEDGER)
+                    .extracting(Finding::sentence).containsExactly("The payment is REFUNDED, but the ledger has nothing refunded.");
+        }
+
+        @Test
+        void theEventOfARefundIsStillOnItsWay() {
+            payment(null, PaymentStatus.REFUNDED, "10", "USD", JUST_NOW);
+            refundedEntry("10", "0.0000", "USD", LONG_AGO);
+
+            assertThat(compare().inFlight()).extracting(Finding::code).contains(Code.REFUND_NOT_IN_LEDGER);
+            assertThat(compare().disagreements()).extracting(Finding::code).doesNotContain(Code.REFUND_NOT_IN_LEDGER);
+        }
+
+        @Test
+        void theLedgerHasTheWholeAmountRefunded() {
+            payment(null, PaymentStatus.REFUNDED, "10", "USD", LONG_AGO);
+            refundedEntry("10", "9.99", "USD", LONG_AGO);
+
+            assertThat(compare().disagreements()).filteredOn(finding -> finding.code() == Code.LEDGER_REFUND_MISMATCH)
+                    .extracting(Finding::sentence)
+                    .containsExactly("The payment of 10 USD is REFUNDED, but the ledger has 9.99 USD refunded.");
+        }
+
+        @Test
+        void theLedgerHasNotGivenBackASettledPayment() {
+            payment(null, PaymentStatus.SETTLED, "10", "USD", LONG_AGO);
+            provider(ProviderStatus.CAPTURED, "10", "USD", 1);
+            refundedEntry("10", "10", "USD", LONG_AGO);
+
+            assertDisagreements(Code.LEDGER_REFUND_NOT_REFUNDED);
+            assertThat(compare().disagreements().getFirst().sentence())
+                    .isEqualTo("The payment is SETTLED, but the ledger has 10 USD refunded.");
+        }
+
+        /** The payment may have been read before it was refunded, and the ledger afterwards. */
+        @Test
+        void aRefundThatWasJustRecordedIsInFlight() {
+            payment(null, PaymentStatus.SETTLED, "10", "USD", LONG_AGO);
+            provider(ProviderStatus.CAPTURED, "10", "USD", 1);
+            refundedEntry("10", "10", "USD", JUST_NOW);
+
+            assertInFlight(Code.LEDGER_REFUND_NOT_REFUNDED);
+        }
+
+        @Test
         void aBalanceHasTheTotalOfItsEntries() {
             balances.add(new Balance("EUR", new BigDecimal("5"), 1, new BigDecimal("5.0000"), 1));
             balances.add(new Balance("USD", new BigDecimal("11"), 1, new BigDecimal("10"), 1));
@@ -307,7 +418,7 @@ class ComparisonTest {
     class PaymentsAndTheProvider {
 
         @ParameterizedTest
-        @EnumSource(value = ProviderStatus.class, names = "CAPTURED", mode = EnumSource.Mode.EXCLUDE)
+        @EnumSource(value = ProviderStatus.class, names = {"CAPTURED", "REFUNDED"}, mode = EnumSource.Mode.EXCLUDE)
         void aSettledPaymentHasToBeCaptured(ProviderStatus status) {
             payment(null, PaymentStatus.SETTLED, "10", "USD", LONG_AGO);
             entry("10", "USD", LONG_AGO);
@@ -325,7 +436,7 @@ class ComparisonTest {
         }
 
         @ParameterizedTest
-        @EnumSource(value = PaymentStatus.class, names = "SETTLED", mode = EnumSource.Mode.EXCLUDE)
+        @EnumSource(value = PaymentStatus.class, names = {"SETTLED", "REFUNDED"}, mode = EnumSource.Mode.EXCLUDE)
         void capturedMoneyHasToBeSettledHere(PaymentStatus status) {
             payment(null, status, "10", "USD", LONG_AGO);
             provider(ProviderStatus.CAPTURED, "10", "USD", 1);
@@ -393,6 +504,91 @@ class ComparisonTest {
         }
 
         @Test
+        void aRefundedPaymentAgreesEverywhere() {
+            refundedPayment();
+            provider(ProviderStatus.REFUNDED, "10.00", "USD", 1, 1);
+
+            assertEverythingAgrees();
+        }
+
+        @ParameterizedTest
+        @EnumSource(value = ProviderStatus.class, names = "REFUNDED", mode = EnumSource.Mode.EXCLUDE)
+        void aRefundedPaymentHasToBeGivenBack(ProviderStatus status) {
+            refundedPayment();
+            provider(status, status == ProviderStatus.NONE ? null : "10", "USD", 1);
+
+            assertDisagreements(Code.NOT_REFUNDED_AT_PROVIDER);
+            assertThat(compare().disagreements().getFirst().sentence())
+                    .isEqualTo("The payment is REFUNDED, but the provider has it as " + status + ".");
+        }
+
+        @Test
+        void aRefundedPaymentIsOneTheProviderKnows() {
+            refundedPayment();
+
+            assertDisagreements(Code.NOT_REFUNDED_AT_PROVIDER);
+        }
+
+        /** The status alone does not say that money went back. */
+        @Test
+        void aRefundedPaymentWasRefundedAtLeastOnce() {
+            refundedPayment();
+            provider(ProviderStatus.REFUNDED, "10", "USD", 1, 0);
+
+            assertDisagreements(Code.NOT_REFUNDED_AT_PROVIDER);
+            assertThat(compare().disagreements().getFirst().sentence())
+                    .isEqualTo("The payment is REFUNDED, but the provider never refunded it.");
+        }
+
+        @ParameterizedTest
+        @EnumSource(value = PaymentStatus.class, names = "REFUNDED", mode = EnumSource.Mode.EXCLUDE)
+        void moneyGivenBackHasToBeRefundedHere(PaymentStatus status) {
+            payment(null, status, "10", "USD", LONG_AGO);
+            provider(ProviderStatus.REFUNDED, "10", "USD", 1, 1);
+
+            assertThat(compare().disagreements()).extracting(Finding::code).containsOnlyOnce(Code.REFUNDED_ONLY_AT_PROVIDER)
+                    .doesNotContain(Code.SETTLED_NOT_CAPTURED, Code.CAPTURED_NOT_SETTLED, Code.NOT_HELD_AT_PROVIDER, Code.STILL_HELD_AT_PROVIDER);
+        }
+
+        /** The provider gave the money back, and the payment service has not applied its answer yet. */
+        @Test
+        void aRefundThatIsStillBeingAppliedIsInFlight() {
+            payment(null, PaymentStatus.SETTLED, "10", "USD", JUST_NOW);
+            entry("10", "USD", LONG_AGO);
+            provider(ProviderStatus.REFUNDED, "10", "USD", 1, 1);
+
+            assertInFlight(Code.REFUNDED_ONLY_AT_PROVIDER);
+        }
+
+        @Test
+        void moneyIsGivenBackOnce() {
+            refundedPayment();
+            provider(ProviderStatus.REFUNDED, "10", "USD", 1, 2);
+
+            assertDisagreements(Code.REFUNDED_MORE_THAN_ONCE);
+            assertThat(compare().disagreements().getFirst().sentence()).isEqualTo("The provider refunded the payment 2 times.");
+        }
+
+        @Test
+        void aSettledPaymentWasCapturedAtLeastOnce() {
+            payment(null, PaymentStatus.SETTLED, "10", "USD", LONG_AGO);
+            entry("10", "USD", LONG_AGO);
+            provider(ProviderStatus.CAPTURED, "10", "USD", 0);
+
+            assertDisagreements(Code.SETTLED_NOT_CAPTURED);
+        }
+
+        @Test
+        void aRefundedPaymentWasCapturedBefore() {
+            refundedPayment();
+            provider(ProviderStatus.REFUNDED, "10", "USD", 0, 1);
+
+            assertDisagreements(Code.SETTLED_NOT_CAPTURED);
+            assertThat(compare().disagreements().getFirst().sentence())
+                    .isEqualTo("The payment is REFUNDED, but the provider never captured it.");
+        }
+
+        @Test
         void theProviderHasTheSameAmount() {
             payment(null, PaymentStatus.AUTHORIZED, "10", "USD", LONG_AGO);
             provider(ProviderStatus.AUTHORIZED, "100", "USD", 0);
@@ -454,11 +650,25 @@ class ComparisonTest {
     }
 
     private void entry(String amount, String currency, Instant recordedAt) {
-        entries.add(new LedgerEntry("P1", money(amount, currency), recordedAt));
+        refundedEntry(amount, "0.0000", currency, recordedAt);
+    }
+
+    private void refundedEntry(String amount, String refunded, String currency, Instant recordedAt) {
+        entries.add(new LedgerEntry("P1", money(amount, currency), new BigDecimal(refunded), recordedAt));
     }
 
     private void provider(ProviderStatus status, String amount, String currency, long captures) {
-        provider.add(new ProviderPayment("P1", status, amount == null ? null : money(amount, currency), captures));
+        provider(status, amount, currency, captures, 0);
+    }
+
+    private void provider(ProviderStatus status, String amount, String currency, long captures, long refunds) {
+        provider.add(new ProviderPayment("P1", status, amount == null ? null : money(amount, currency), captures, refunds));
+    }
+
+    /** A payment without an order that was refunded, on which the payment service and the ledger agree. */
+    private void refundedPayment() {
+        payment(null, PaymentStatus.REFUNDED, "10", "USD", LONG_AGO);
+        refundedEntry("10", "10", "USD", LONG_AGO);
     }
 
     /** A payment for order O1 on which the payment service, the ledger and the provider agree. */

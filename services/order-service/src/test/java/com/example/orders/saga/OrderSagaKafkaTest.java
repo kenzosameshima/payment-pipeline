@@ -60,6 +60,7 @@ class OrderSagaKafkaTest {
             {"items":[{"sku":"WIDGET-1","quantity":2},{"sku":"GADGET-9","quantity":1}],"amount":"125.5","currency":"USD"}""";
 
     private TestRestTemplate http;
+    private TestRestTemplate operator;
 
     @Autowired
     private KafkaTemplate<String, String> kafka;
@@ -78,6 +79,7 @@ class OrderSagaKafkaTest {
     @Autowired
     void callAsACustomer(TestRestTemplate anonymous) {
         http = TestTokens.as(anonymous, "alice", "orders:write", "orders:read");
+        operator = TestTokens.as(anonymous, "olga", "orders:operate");
     }
 
     @BeforeEach
@@ -104,6 +106,21 @@ class OrderSagaKafkaTest {
         assertThat(JsonPath.<String>read(read.getBody(), "$.status")).isEqualTo("CONFIRMED");
         assertThat(JsonPath.<String>read(read.getBody(), "$.paymentId")).as("the payment the saga paid with").isNotNull();
         assertThat(JsonPath.<String>read(read.getBody(), "$.failureReason")).isNull();
+    }
+
+    @Test
+    void aConfirmedOrderIsRefundedAndItsStockGivenBack() {
+        UUID orderId = idOf(place());
+        awaitStatus(orderId, OrderStatus.CONFIRMED);
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+
+        assertThat(operator.postForEntity("/api/v1/orders/" + orderId + "/refund", new HttpEntity<>("{\"note\":\"returned\"}", headers), String.class)
+                .getStatusCode().value()).isEqualTo(200);
+        awaitStatus(orderId, OrderStatus.CANCELLED);
+
+        assertThat(participants.commandsFor(orderId)).startsWith("AuthorizePayment", "ReserveStock", "SettlePayment")
+                .hasSize(5).contains("RefundPayment", "ReleaseStock");
     }
 
     // ---- failures that are answered ------------------------------------------------------------------------------

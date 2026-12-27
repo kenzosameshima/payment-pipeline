@@ -82,6 +82,19 @@ class PaymentExportTest {
     }
 
     @Test
+    void showsARefundedPaymentWithTheSameFields() {
+        String id = PaymentApi.paymentIdOf(payments.create("key-5", "ORDER-1", "125.5", "USD"));
+        payments.authorize(id, "key-6");
+        payments.settle(id, "key-7");
+        payments.refund(id, "key-8");
+
+        assertThat(page("").getFirst()).containsOnlyKeys("id", "orderId", "status", "amount", "currency", "updatedAt")
+                .containsEntry("id", id)
+                .containsEntry("status", "REFUNDED")
+                .containsEntry("amount", "125.5000");
+    }
+
+    @Test
     void showsTheOrderAPaymentWasMadeFor() {
         UUID orderId = UUID.randomUUID();
         commands.handle(Commands.authorize(orderId, "10", "USD"));

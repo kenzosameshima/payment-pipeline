@@ -25,9 +25,15 @@ their mistakes. It is run by hand or on a schedule, and it is not part of any re
 by default, before the run started. Otherwise it is reported as in flight. That covers events that are still on their way,
 and records that changed or appeared while the tool was reading.
 
+**A refund is a further state of the same records.** The payment becomes `REFUNDED`, its ledger entry says how much was
+given back, and the provider counts its refunds. So the tool compares the same four, and judges what is at rest by the same
+timestamps: the entry's `recordedAt` is the time of its latest change. A refunded payment was settled first, so it still
+needs its entry and its one capture. Only whole payments are refunded, so an entry with less, more or nothing given back is a
+disagreement. An undone order agrees with a refunded payment, because the money is back; a confirmed or unfinished one does not.
+
 **The provider is read first, and a payment that is being asked about is not at rest.** What the provider holds has no
-timestamp, so the payment's has to speak for both. Two things could make it lie. A capture after the payments were read
-would look like money taken for a payment long unchanged; reading the provider first rules that out. And a payment's row
+timestamp, so the payment's has to speak for both. Two things could make it lie. A capture or refund after the payments were
+read would look like money moved for a payment long unchanged; reading the provider first rules that out. And a payment's row
 changes only when the provider's answer is applied, so while an answer is lost and asked for again, the row looks old
 although the money may have moved. The export's `updatedAt` is therefore the later of the payment's own and that of what
 was last asked of the provider.

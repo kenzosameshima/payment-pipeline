@@ -145,7 +145,7 @@ class ReconciliationTest {
     /** A value nobody understands must not be skipped over, nor guessed at. */
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
-            "\"SETTLED\"     | \"REFUNDED\"",
+            "\"SETTLED\"     | \"PARTLY_REFUNDED\"",
             "\"SETTLED\"     | null",
             "\"10.0000\"     | \"ten\"",
             "\"10.0000\"     | 10.0",
@@ -162,6 +162,38 @@ class ReconciliationTest {
 
         assertThat(run()).isEqualTo(2);
         assertThat(errors()).contains(PAYMENTS);
+    }
+
+    /** A ledger that does not say what was given back must not be read as having given back nothing. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "\"refundedAmount\" | \"refunded\"",
+            "\"0.0000\"         | null",
+            "\"0.0000\"         | 0",
+            "\"0.0000\"         | \"nothing\""})
+    void aLedgerEntryWithoutWhatWasRefundedIsTwo(String field, String broken) {
+        String entry = entry("P1", LONG_AGO);
+        assertThat(entry).contains(field);
+        sources.put(ENTRIES, "P1", entry.replace(field, broken));
+
+        assertThat(run()).isEqualTo(2);
+        assertThat(errors()).contains(ENTRIES).contains("refundedAmount");
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "\"refunds\":0         | \"refunded\":0",
+            "\"refunds\":0         | \"refunds\":null",
+            "\"refunds\":0         | \"refunds\":\"0\"",
+            "\"refunds\":0         | \"refunds\":0.5",
+            "\"amount\":\"10.00\"  | \"amount\":null"})
+    void aRefundTheProviderDoesNotDescribeIsTwo(String field, String broken) {
+        String held = held("P1", "REFUNDED", 1);
+        assertThat(held).contains(field);
+        sources.put(PROVIDER, "P1", held.replace(field, broken));
+
+        assertThat(run()).isEqualTo(2);
+        assertThat(errors()).contains(PROVIDER).contains(field.substring(1, field.indexOf('"', 1)));
     }
 
     @Test
@@ -302,7 +334,7 @@ class ReconciliationTest {
     }
 
     private static String entry(String paymentId, String recordedAt) {
-        return "{\"paymentId\":\"" + paymentId + "\",\"amount\":\"10.0000\",\"currency\":\"USD\",\"recordedAt\":\"" + recordedAt + "\"}";
+        return "{\"paymentId\":\"" + paymentId + "\",\"amount\":\"10.0000\",\"currency\":\"USD\",\"refundedAmount\":\"0.0000\",\"recordedAt\":\"" + recordedAt + "\"}";
     }
 
     private static String balance(String total, long entries, String entriesTotal, long entriesCount) {
@@ -312,7 +344,7 @@ class ReconciliationTest {
 
     private static String held(String paymentId, String status, int captures) {
         return "{\"paymentId\":\"" + paymentId + "\",\"status\":\"" + status
-                + "\",\"amount\":\"10.00\",\"currency\":\"USD\",\"authorizations\":1,\"captures\":" + captures + ",\"voids\":0}";
+                + "\",\"amount\":\"10.00\",\"currency\":\"USD\",\"authorizations\":1,\"captures\":" + captures + ",\"refunds\":0,\"voids\":0}";
     }
 
     private static String quoted(String text) {

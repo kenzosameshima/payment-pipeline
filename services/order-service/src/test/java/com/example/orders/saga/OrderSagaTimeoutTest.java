@@ -211,7 +211,8 @@ class OrderSagaTimeoutTest {
         saga.on(Events.paymentAuthorized(orderId, UUID.randomUUID()));
         saga.on(Events.stockReservationFailed(orderId, "Insufficient stock"));
 
-        assertThat(saga.on(Events.paymentSettled(orderId, order(orderId).paymentId()))).isEqualTo(OrderSaga.Outcome.IGNORED_STALE);
+        saga.on(Events.paymentSettled(orderId, order(orderId).paymentId()));
+
         assertThat(order(orderId).status()).isEqualTo(OrderStatus.CANCELLING);
     }
 

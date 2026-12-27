@@ -16,13 +16,18 @@ record Snapshot(List<Order> orders, List<Payment> payments, List<LedgerEntry> en
     }
 
     enum PaymentStatus {
-        CREATED, AUTHORIZED, SETTLED, DECLINED, VOIDED
+        CREATED, AUTHORIZED, SETTLED, REFUNDED, DECLINED, VOIDED;
+
+        /** Whether the money was ever taken. A REFUNDED payment was SETTLED first. */
+        boolean wasSettled() {
+            return this == SETTLED || this == REFUNDED;
+        }
     }
 
     enum ProviderStatus {
         /** The provider has heard of the payment and never held anything for it, because it refused. */
         NONE,
-        AUTHORIZED, CAPTURED, VOIDED
+        AUTHORIZED, CAPTURED, REFUNDED, VOIDED
     }
 
     record Money(BigDecimal amount, String currency) {
@@ -46,7 +51,12 @@ record Snapshot(List<Order> orders, List<Payment> payments, List<LedgerEntry> en
     record Payment(String id, String orderId, PaymentStatus status, Money money, Instant updatedAt) {
     }
 
-    record LedgerEntry(String paymentId, Money money, Instant recordedAt) {
+    /**
+     * @param money    what was settled
+     * @param refunded what was given back of it, in the same currency
+     * @param recordedAt when the entry last changed
+     */
+    record LedgerEntry(String paymentId, Money money, BigDecimal refunded, Instant recordedAt) {
     }
 
     /** A balance and what its entries add up to, read by the ledger at one moment. */
@@ -54,6 +64,6 @@ record Snapshot(List<Order> orders, List<Payment> payments, List<LedgerEntry> en
     }
 
     /** @param money null if the provider never held anything */
-    record ProviderPayment(String paymentId, ProviderStatus status, Money money, long captures) {
+    record ProviderPayment(String paymentId, ProviderStatus status, Money money, long captures, long refunds) {
     }
 }

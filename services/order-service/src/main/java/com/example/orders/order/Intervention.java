@@ -14,6 +14,8 @@ public record Intervention(Action action, String operator, String note, OrderSta
         /** What was left unanswered was asked again. */
         RETRY,
         /** The order was closed by hand. */
-        RESOLVE
+        RESOLVE,
+        /** The money was asked back for the customer, and the stock with it. */
+        REFUND
     }
 }

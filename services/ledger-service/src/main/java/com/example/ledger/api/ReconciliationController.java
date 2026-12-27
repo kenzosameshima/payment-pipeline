@@ -21,7 +21,7 @@ public class ReconciliationController {
 
     private static final int MAX_PAGE = 500;
 
-    public record EntryView(UUID paymentId, String amount, String currency, OffsetDateTime recordedAt) {
+    public record EntryView(UUID paymentId, String amount, String currency, String refundedAmount, OffsetDateTime recordedAt) {
     }
 
     public record BalanceCheckView(String currency, String total, long entries, String entriesTotal, long entriesCount) {
@@ -49,7 +49,8 @@ public class ReconciliationController {
     }
 
     private static EntryView view(LedgerEntry entry) {
-        return new EntryView(entry.paymentId(), entry.amount().toPlainString(), entry.currency(), entry.recordedAt());
+        return new EntryView(entry.paymentId(), entry.amount().toPlainString(), entry.currency(),
+                entry.refundedAmount().toPlainString(), entry.recordedAt());
     }
 
     private static BalanceCheckView view(BalanceCheck check) {
