@@ -185,8 +185,8 @@ class OrderInterventionTest {
         String reason = order(orderId).failureReason();
         saga.resolve(orderId, OrderStatus.CANCELLED, "olga", "the customer gave up");
 
-        assertThat(saga.on(Events.paymentSettled(orderId, order(orderId).paymentId()))).as("it is being cancelled").isEqualTo(OrderSaga.Outcome.IGNORED_STALE);
-        assertThat(order(orderId).status()).isEqualTo(OrderStatus.CANCELLING);
+        saga.on(Events.paymentSettled(orderId, order(orderId).paymentId()));
+        assertThat(order(orderId).status()).as("it is being cancelled").isEqualTo(OrderStatus.CANCELLING);
         saga.on(Events.paymentVoidRejected(orderId, "The payment is already SETTLED and cannot be voided"));
         saga.on(Events.stockReleased(orderId));
 
@@ -302,8 +302,9 @@ class OrderInterventionTest {
                     () -> accepted(() -> saga.resolve(orderId, OrderStatus.CANCELLED, "olga", "not captured")),
                     () -> saga.on(settled) == OrderSaga.Outcome.APPLIED);
 
-            assertThat(accepted).as("round " + round).containsExactlyInAnyOrder(true, false);
-            assertThat(order(orderId).status()).isEqualTo(accepted.getFirst() ? OrderStatus.CANCELLING : OrderStatus.CONFIRMED);
+            assertThat(accepted.getLast()).as("the answer counts, whoever is first").isTrue();
+            assertThat(order(orderId).paymentTaken()).isTrue();
+            assertThat(order(orderId).status()).as("round " + round).isEqualTo(accepted.getFirst() ? OrderStatus.CANCELLING : OrderStatus.CONFIRMED);
         }
     }
 

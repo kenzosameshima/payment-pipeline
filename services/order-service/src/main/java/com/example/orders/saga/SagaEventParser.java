@@ -2,6 +2,7 @@ package com.example.orders.saga;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.stereotype.Component;
 
@@ -23,9 +24,10 @@ import java.util.UUID;
 @Component
 public class SagaEventParser {
 
+    /** The status is read as it comes: a new one, or none, must not make an event unreadable. */
     @JsonIgnoreProperties(ignoreUnknown = true)
     private record Raw(UUID eventId, String eventType, UUID orderId, UUID paymentId,
-                       BigDecimal amount, String currency, String reason) {
+                       BigDecimal amount, String currency, JsonNode status, String reason) {
     }
 
     private final ObjectMapper objectMapper;
@@ -65,6 +67,7 @@ public class SagaEventParser {
             throw new MalformedEventException("A " + raw.eventType() + " event needs a paymentId, an amount and a currency (event "
                     + raw.eventId() + ")", null);
         }
-        return Optional.of(new SagaEvent(raw.eventId(), type.get(), raw.orderId(), raw.paymentId(), raw.amount(), raw.currency(), raw.reason()));
+        return Optional.of(new SagaEvent(raw.eventId(), type.get(), raw.orderId(), raw.paymentId(), raw.amount(), raw.currency(),
+                raw.status() != null && raw.status().isTextual() ? raw.status().textValue() : null, raw.reason()));
     }
 }

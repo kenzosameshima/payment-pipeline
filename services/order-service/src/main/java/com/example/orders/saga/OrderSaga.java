@@ -70,6 +70,9 @@ public class OrderSaga {
 
     private static final int MAX_REASON_LENGTH = 500;
 
+    /** The payment service's word for a payment whose money was taken. */
+    private static final String SETTLED = "SETTLED";
+
     private final OrderRepository orders;
     private final InterventionRepository interventions;
     private final ProcessedMessages processedMessages;
@@ -169,22 +172,27 @@ public class OrderSaga {
 
     private boolean paymentSettled(Order order, SagaEvent event) {
         boolean waiting = order.status() == OrderStatus.AWAITING_SETTLEMENT;
-        // The saga gave up waiting for a settlement it could not confirm, and the confirmation turned up late. That is
-        // only the case when nothing is being undone: if compensation is pending, the order is being cancelled.
-        boolean lateConfirmation = order.status() == OrderStatus.NEEDS_ATTENTION
-                && !compensationPending(order);
-        if (!waiting && !lateConfirmation) {
+        if (!waiting && !cancelling(order)) {
             return false;
         }
-        if (!event.paymentId().equals(order.paymentId()) || !isForTheOrdersAmount(order, event)) {
+        boolean known = order.paymentTaken();
+        if (!isTheOrdersPayment(order, event)) {
             // Money moved, but not the money this order is owed: neither confirming nor undoing it is right.
-            if (lateConfirmation) {
+            if (known && !waiting) {
                 return false;
             }
+            moneyTaken(order);
             needsAttention(order, "Payment " + event.paymentId() + " was settled for " + money(event.amount(), event.currency())
                     + ", but the order expects payment " + order.paymentId() + " of " + money(order.amount(), order.currency()));
             return true;
         }
+        if (compensationPending(order)) {
+            // Too late to confirm an order that is being undone, but from now on it takes a refund to undo it.
+            moneyTaken(order);
+            return !known;
+        }
+        // Waited for, or late: the saga had given up on the settlement without undoing anything.
+        moneyTaken(order);
         order.setFailureReason(null);
         finish(order, OrderStatus.CONFIRMED);
         return true;
@@ -200,7 +208,8 @@ public class OrderSaga {
     }
 
     private boolean paymentVoided(Order order) {
-        if (!cancelling(order) || !order.voidPaymentPending()) {
+        // Money that was taken is not given back by a void, whatever this answer says.
+        if (!cancelling(order) || !order.voidPaymentPending() || order.paymentTaken()) {
             return false;
         }
         order.setVoidPaymentPending(false);
@@ -221,7 +230,11 @@ public class OrderSaga {
         if (!cancelling(order) || !order.voidPaymentPending()) {
             return false;
         }
-        needsAttention(order, "The payment could not be voided and must be refunded: " + (event.reason() == null ? "unknown reason" : event.reason()));
+        if (SETTLED.equals(event.paymentStatus())) {
+            moneyTaken(order);
+        }
+        needsAttention(order, "The payment could not be voided" + (order.paymentTaken() ? " and must be refunded" : "") + ": "
+                + (event.reason() == null ? "unknown reason" : event.reason()));
         return true;
     }
 
@@ -387,6 +400,18 @@ public class OrderSaga {
         if (order.releaseStockPending()) {
             commands.releaseStock(order);
         }
+    }
+
+    /** From here on only a refund undoes the payment. If a void was confirmed before, that was wrong, and it is pending again. */
+    private static void moneyTaken(Order order) {
+        order.setPaymentTaken(true);
+        if (order.releaseStockPending() && !order.refundPaymentPending()) {
+            order.setVoidPaymentPending(true);
+        }
+    }
+
+    private static boolean isTheOrdersPayment(Order order, SagaEvent event) {
+        return event.paymentId().equals(order.paymentId()) && isForTheOrdersAmount(order, event);
     }
 
     private static boolean isForTheOrdersAmount(Order order, SagaEvent event) {
