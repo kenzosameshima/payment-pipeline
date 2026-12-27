@@ -39,6 +39,14 @@ public class PaymentApi {
                 Map.of("settlementReference", "SET-001"));
     }
 
+    public ResponseEntity<String> refund(String paymentId, String idempotencyKey) {
+        return refund(paymentId, idempotencyKey, "The customer sent it back");
+    }
+
+    public ResponseEntity<String> refund(String paymentId, String idempotencyKey, String reason) {
+        return post("/api/v1/payments/" + paymentId + "/refund", idempotencyKey, Map.of("reason", reason));
+    }
+
     public static String paymentIdOf(ResponseEntity<String> response) {
         return JsonPath.read(response.getBody(), "$.paymentId");
     }

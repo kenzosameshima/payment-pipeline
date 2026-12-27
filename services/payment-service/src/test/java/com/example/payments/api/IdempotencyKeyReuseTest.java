@@ -11,6 +11,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
 
+import java.util.List;
 import java.util.UUID;
 
 import static com.example.httpsecurity.test.TestTokens.as;
@@ -99,6 +100,24 @@ class IdempotencyKeyReuseTest {
                 .isEqualTo("AUTHORIZED");
     }
 
+    /** Unlike the references of an authorize or a settle, the reason is kept, so another reason is another request. */
+    @Test
+    void refusesARefundWithAKeyThatWasUsedForAnotherPaymentOrReason() {
+        String firstId = settled();
+        String otherId = settled();
+        String key = key();
+        ResponseEntity<String> first = api.refund(firstId, key, "Broken");
+
+        assertThat(api.refund(firstId, key, "Broken").getBody()).as("a retry replays").isEqualTo(first.getBody());
+        for (ResponseEntity<String> other : List.of(api.refund(otherId, key, "Broken"), api.refund(firstId, key, "Late"))) {
+            assertThat(other.getStatusCode().value()).isEqualTo(409);
+            assertThat(other.getBody()).contains("IDEMPOTENCY_KEY_REUSED");
+        }
+        assertThat(jdbc.queryForObject("SELECT status FROM payments WHERE id = ?::uuid", String.class, otherId)).isEqualTo("SETTLED");
+        assertThat(jdbc.queryForList("SELECT reason FROM payment_refund_requests WHERE payment_id = ?::uuid", String.class, firstId))
+                .containsExactly("Broken");
+    }
+
     /** Nobody can say whose such a key is, so it is neither replayed nor run again: this may be a late retry. */
     @Test
     void refusesAKeyRecordedBeforeKeysBelongedToACaller() {
@@ -117,6 +136,12 @@ class IdempotencyKeyReuseTest {
     private String authorized() {
         String id = PaymentApi.paymentIdOf(api.create(key(), "ORDER-" + UUID.randomUUID()));
         api.authorize(id, key());
+        return id;
+    }
+
+    private String settled() {
+        String id = authorized();
+        api.settle(id, key());
         return id;
     }
 

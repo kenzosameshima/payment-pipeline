@@ -107,6 +107,7 @@ class ProducedEventsContractTest {
         producers.put("payment-created-over-http", () -> overHttp("PaymentCreated"));
         producers.put("payment-authorized-over-http", () -> overHttp("PaymentAuthorized"));
         producers.put("payment-settled-over-http", () -> overHttp("PaymentSettled"));
+        producers.put("payment-refunded-over-http", () -> overHttp("PaymentRefunded"));
         return producers;
     }
 
@@ -134,12 +135,13 @@ class ProducedEventsContractTest {
                 Map.of("paymentId", paymentId, "orderId", orderId, "merchantReference", orderId));
     }
 
-    /** A payment made, authorized and settled over the HTTP API, for no order. */
+    /** A payment made, authorized, settled and refunded over the HTTP API, for no order. */
     private Sent overHttp(String eventType) {
         PaymentApi api = new PaymentApi(as(anonymous, "olga", "payments:write", "payments:operate"));
         String paymentId = paymentIdOf(api.create("create-" + UUID.randomUUID(), "INVOICE-1001"));
         api.authorize(paymentId, "authorize-" + UUID.randomUUID());
         api.settle(paymentId, "settle-" + UUID.randomUUID());
+        api.refund(paymentId, "refund-" + UUID.randomUUID());
         UUID id = UUID.fromString(paymentId);
         return new Sent(id, eventType, Map.of("paymentId", id));
     }

@@ -5,6 +5,6 @@ import java.util.UUID;
 public class PaymentBelongsToOrderException extends RuntimeException {
 
     public PaymentBelongsToOrderException(UUID paymentId) {
-        super("Payment " + paymentId + " was made for an order, which authorizes and settles it");
+        super("Payment " + paymentId + " was made for an order, which authorizes, settles and refunds it");
     }
 }

@@ -4,6 +4,7 @@ import com.example.httpsecurity.Caller;
 import com.example.payments.api.dto.AuthorizePaymentRequest;
 import com.example.payments.api.dto.CreatePaymentRequest;
 import com.example.payments.api.dto.PaymentResponse;
+import com.example.payments.api.dto.RefundPaymentRequest;
 import com.example.payments.api.dto.SettlePaymentRequest;
 import com.example.payments.domain.IdempotencyOperation;
 import com.example.payments.domain.Payment;
@@ -99,15 +100,31 @@ public class PaymentService {
         return answer(payment.getId(), Kind.CAPTURE);
     }
 
+    /** Gives the whole amount back. The provider is asked once per payment, whatever key the request carries. */
+    public PaymentResponse refundPayment(Caller caller,
+                                         UUID paymentId,
+                                         RefundPaymentRequest request,
+                                         String idempotencyKey) {
+        Payment payment = idempotencyService.execute(
+                caller.subject(),
+                IdempotencyOperation.REFUND_PAYMENT,
+                idempotencyKey,
+                paymentId + "|" + request.getReason(),
+                () -> requests.refund(lockForCaller(caller, paymentId), caller.subject(), request.getReason())
+        );
+
+        return answer(payment.getId(), Kind.REFUND);
+    }
+
     /**
      * The request is committed; gets the provider's answer to it. Without one the payment is returned as it is, still
      * waiting, and the worker keeps asking. No transaction is open here, so none is held during the call.
      */
     private PaymentResponse answer(UUID paymentId, Kind kind) {
         worker.runNow(paymentId, kind);
-        // A refused authorization is a DECLINED payment. A refused settlement leaves no trace on the payment itself.
+        // A refused authorization is a DECLINED payment. A refused settlement or refund leaves no trace on the payment itself.
         operations.find(paymentId, kind)
-                .filter(operation -> kind == Kind.CAPTURE && operation.status() == Status.REFUSED)
+                .filter(operation -> kind != Kind.AUTHORIZE && operation.status() == Status.REFUSED)
                 .ifPresent(operation -> {
                     throw new PaymentRefusedException(operation.reason());
                 });
@@ -116,7 +133,8 @@ public class PaymentService {
 
     /**
      * What a create request asks for. The amount is normalised, so 125.5 and 125.50 are the same request. Authorize
-     * and settle are identified by the payment alone: their bodies carry references the service does not act on.
+     * and settle are identified by the payment alone: their bodies carry references the service does not act on. A
+     * refund is identified by its reason too, because the reason is kept.
      */
     private static String createFingerprint(CreatePaymentRequest request) {
         return request.getMerchantReference() + "|" + request.getAmount().stripTrailingZeros().toPlainString()

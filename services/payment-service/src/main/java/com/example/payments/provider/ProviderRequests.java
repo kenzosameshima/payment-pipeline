@@ -8,6 +8,7 @@ import com.example.payments.repository.PaymentRepository;
 import com.example.payments.repository.RefundRequests;
 import com.example.payments.service.PaymentLifecycle;
 import com.example.payments.service.exception.InvalidPaymentStateException;
+import com.example.payments.service.exception.PaymentNotRefundableException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -61,8 +62,13 @@ public class ProviderRequests {
      * @param reason      null for a command, which carries none
      */
     public Payment refund(Payment payment, String requestedBy, String reason) {
-        require(payment, PaymentStatus.SETTLED, "Only SETTLED payments can be refunded");
-        request(payment, Kind.REFUND, "The payment's refund was already asked for");
+        if (payment.getStatus() != PaymentStatus.SETTLED) {
+            throw new PaymentNotRefundableException("Only SETTLED payments can be refunded");
+        }
+        if (operations.find(payment.getId(), Kind.REFUND).isPresent()) {
+            throw new PaymentNotRefundableException("The payment's refund was already asked for");
+        }
+        operations.add(payment.getId(), Kind.REFUND);
         refundRequests.add(payment.getId(), requestedBy, reason);
         return payment;
     }

@@ -7,6 +7,7 @@ import com.example.payments.service.exception.InvalidPaymentStateException;
 import com.example.payments.service.exception.MissingIdempotencyKeyException;
 import com.example.payments.service.exception.PaymentBelongsToOrderException;
 import com.example.payments.service.exception.PaymentNotFoundException;
+import com.example.payments.service.exception.PaymentNotRefundableException;
 import com.example.payments.service.exception.PaymentRefusedException;
 import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
@@ -120,6 +121,15 @@ public class GlobalExceptionHandler {
         return build(HttpStatus.UNPROCESSABLE_ENTITY,
                 "INVALID_PAYMENT_STATE",
                 "Payment transition is not allowed",
+                request,
+                List.of(ex.getMessage()));
+    }
+
+    @ExceptionHandler(PaymentNotRefundableException.class)
+    public ResponseEntity<ApiError> handleNotRefundable(PaymentNotRefundableException ex, HttpServletRequest request) {
+        return build(HttpStatus.CONFLICT,
+                "PAYMENT_NOT_REFUNDABLE",
+                "The payment cannot be refunded",
                 request,
                 List.of(ex.getMessage()));
     }

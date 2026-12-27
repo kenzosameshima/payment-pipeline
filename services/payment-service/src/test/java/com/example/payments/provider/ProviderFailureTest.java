@@ -374,6 +374,54 @@ class ProviderFailureTest {
         assertThat(events()).containsOnlyOnce("PaymentSettled");
     }
 
+    @Test
+    void overHttpAnUnansweredRefundIsAcceptedAndARetryWithTheSameKeyFindsOut() {
+        String paymentId = settledOverHttp();
+        String key = key();
+        provider.failNext(Fault.LOSE_RESPONSE);
+
+        ResponseEntity<String> first = api.refund(paymentId, key);
+        ResponseEntity<String> another = api.refund(paymentId, key());
+        runWhatIsPending();
+        ResponseEntity<String> retry = api.refund(paymentId, key);
+
+        assertThat(first.getStatusCode().value()).isEqualTo(202);
+        assertThat(JsonPath.<String>read(first.getBody(), "$.status")).isEqualTo("SETTLED");
+        assertThat(another.getStatusCode().value()).as("a second refund while the first is on its way").isEqualTo(409);
+        assertThat(another.getBody()).contains("already asked for");
+        assertThat(retry.getStatusCode().value()).isEqualTo(200);
+        assertThat(JsonPath.<String>read(retry.getBody(), "$.status")).isEqualTo("REFUNDED");
+        assertThat(this.<Integer>heldFor(paymentId, "refunds")).isEqualTo(1);
+    }
+
+    @Test
+    void overHttpARefusedRefundSaysSoEveryTime() {
+        String paymentId = PaymentApi.paymentIdOf(api.create(key(), "ORDER-1"));
+        jdbc.update("UPDATE payments SET status = 'SETTLED' WHERE id = ?::uuid", paymentId);
+        String key = key();
+
+        for (ResponseEntity<String> response : List.of(api.refund(paymentId, key), api.refund(paymentId, key))) {
+            assertThat(response.getStatusCode().value()).isEqualTo(422);
+            assertThat(JsonPath.<String>read(response.getBody(), "$.errorCode")).isEqualTo("PAYMENT_REFUSED");
+        }
+        assertThat(jdbc.queryForObject("SELECT status FROM payments WHERE id = ?::uuid", String.class, paymentId)).isEqualTo("SETTLED");
+    }
+
+    @Test
+    void refundsAskedForAtTheSameTimeWithDifferentKeysGiveTheMoneyBackOnce() {
+        String paymentId = settledOverHttp();
+
+        List<Integer> statuses = java.util.stream.IntStream.range(0, 10)
+                .mapToObj(i -> CompletableFuture.supplyAsync(() -> api.refund(paymentId, key()).getStatusCode().value()))
+                .toList().stream().map(CompletableFuture::join).toList();
+
+        assertThat(statuses).containsOnlyOnce(200).containsOnly(200, 409);
+        assertThat(this.<Integer>heldFor(paymentId, "refunds")).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM payment_refund_requests WHERE payment_id = ?::uuid", Integer.class, paymentId)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM outbox_events WHERE aggregate_id = ?::uuid AND event_type = 'PaymentRefunded'",
+                Integer.class, paymentId)).isEqualTo(1);
+    }
+
     // ---- how the call is made ----------------------------------------------------------------------------------
 
     @Test
@@ -412,6 +460,13 @@ class ProviderFailureTest {
         assertThat(status()).isEqualTo("AUTHORIZED");
     }
 
+    private String settledOverHttp() {
+        String paymentId = PaymentApi.paymentIdOf(api.create(key(), "ORDER-1"));
+        api.authorize(paymentId, key());
+        assertThat(api.settle(paymentId, key()).getStatusCode().value()).isEqualTo(200);
+        return paymentId;
+    }
+
     private void settled() {
         authorized();
         commands.handle(Commands.settle(orderId));
@@ -440,7 +495,11 @@ class ProviderFailureTest {
 
     /** What the provider holds for the order's payment. */
     private Object held(String field) {
-        return JsonPath.read(http.getForObject(provider.url() + "/v1/payments/" + payment().getId(), String.class), "$." + field);
+        return heldFor(payment().getId().toString(), field);
+    }
+
+    private <T> T heldFor(String paymentId, String field) {
+        return JsonPath.read(http.getForObject(provider.url() + "/v1/payments/" + paymentId, String.class), "$." + field);
     }
 
     private List<String> events() {
