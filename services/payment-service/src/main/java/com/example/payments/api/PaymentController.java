@@ -2,7 +2,6 @@ package com.example.payments.api;
 
 import com.example.httpsecurity.Caller;
 import com.example.payments.api.dto.AuthorizePaymentRequest;
-import com.example.payments.api.dto.CreatePaymentRequest;
 import com.example.payments.api.dto.PaymentResponse;
 import com.example.payments.api.dto.RefundPaymentRequest;
 import com.example.payments.api.dto.SettlePaymentRequest;
@@ -17,7 +16,6 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.UUID;
@@ -30,14 +28,6 @@ public class PaymentController {
 
     public PaymentController(PaymentService paymentService) {
         this.paymentService = paymentService;
-    }
-
-    @PostMapping
-    @ResponseStatus(HttpStatus.CREATED)
-    public PaymentResponse createPayment(Caller caller,
-                                         @Valid @RequestBody CreatePaymentRequest request,
-                                         @RequestHeader("Idempotency-Key") String idempotencyKey) {
-        return paymentService.createPayment(caller, request, requireIdempotencyKey(idempotencyKey));
     }
 
     @PostMapping("/{paymentId}/authorize")

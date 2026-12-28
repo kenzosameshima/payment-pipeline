@@ -5,6 +5,7 @@ import com.example.payments.commands.PaymentCommandHandler;
 import com.example.payments.commands.PaymentCommandHandler.Outcome;
 import com.example.payments.provider.ProviderWorker;
 import com.example.payments.support.Commands;
+import com.example.payments.support.OrderlessPayments;
 import com.example.payments.support.PaymentApi;
 import com.example.payments.support.PostgresTestConfig;
 import com.jayway.jsonpath.JsonPath;
@@ -24,7 +25,7 @@ import java.util.UUID;
 import static com.example.httpsecurity.test.TestTokens.as;
 import static org.assertj.core.api.Assertions.assertThat;
 
-/** The rules a payment obeys whichever way it is made, seen from the HTTP API. */
+/** The rules a payment obeys when it is moved over HTTP. */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {"outbox.relay.enabled=false", "spring.kafka.listener.auto-startup=false",
         "payments.provider.worker.enabled=false"})
 @Import(PostgresTestConfig.class)
@@ -46,7 +47,7 @@ class PaymentRulesTest {
 
     @Autowired
     void callAsSomebodyWhoMayDoEverything(TestRestTemplate anonymous) {
-        http = as(anonymous, "olga", "payments:write", "payments:operate", "metrics:read");
+        http = as(anonymous, "olga", "payments:operate", "metrics:read");
     }
 
     @BeforeEach
@@ -56,28 +57,19 @@ class PaymentRulesTest {
 
     @Test
     void authorizingAnAmountOverTheLimitDeclinesThePayment() {
-        String atTheLimit = PaymentApi.paymentIdOf(api.create(key(), "ORDER-1", "10000.00", "USD"));
-        String overTheLimit = PaymentApi.paymentIdOf(api.create(key(), "ORDER-2", "10000.01", "USD"));
+        String atTheLimit = OrderlessPayments.create(jdbc, "ORDER-1", "10000.00", "USD");
+        String overTheLimit = OrderlessPayments.create(jdbc, "ORDER-2", "10000.01", "USD");
 
         assertThat(status(api.authorize(atTheLimit, key()))).isEqualTo("AUTHORIZED");
         assertThat(status(api.authorize(overTheLimit, key()))).isEqualTo("DECLINED");
         assertThat(api.settle(overTheLimit, key()).getStatusCode().value()).as("a declined payment cannot be settled").isEqualTo(422);
     }
 
+    /** The merchant reference was free text, so a caller may have written an order's id in it. */
     @Test
-    void refusesAnAmountTheCurrencyCannotExpress() {
-        assertThat(api.create(key(), "ORDER-1", "10.123", "USD").getStatusCode().value()).as("USD has 2 decimals").isEqualTo(400);
-        assertThat(api.create(key(), "ORDER-1", "10.5", "JPY").getStatusCode().value()).as("JPY has none").isEqualTo(400);
-        assertThat(api.create(key(), "ORDER-1", "10", "ZZZ").getStatusCode().value()).as("not a currency").isEqualTo(400);
-        assertThat(api.create(key(), "ORDER-1", "10.123", "KWD").getStatusCode().value()).as("KWD has 3 decimals").isEqualTo(201);
-        assertThat(api.create(key(), "ORDER-1", "10.5000", "USD").getStatusCode().value()).as("trailing zeros are not decimals").isEqualTo(201);
-    }
-
-    /** The merchant reference is free text, so a caller can write an order's id in it. */
-    @Test
-    void aPaymentMadeOverHttpNeverStandsInForAnOrdersPayment() {
+    void aPaymentWithoutAnOrderNeverStandsInForAnOrdersPayment() {
         UUID orderId = UUID.randomUUID();
-        String cheap = PaymentApi.paymentIdOf(api.create(key(), orderId.toString(), "0.01", "USD"));
+        String cheap = OrderlessPayments.create(jdbc, orderId.toString(), "0.01", "USD");
         api.authorize(cheap, key());
 
         assertThat(handle(Commands.authorize(orderId, "500", "USD"))).isEqualTo(Outcome.REQUESTED);
@@ -110,7 +102,7 @@ class PaymentRulesTest {
 
     @Test
     void refundsASettledPaymentAndKeepsWhoAskedAndWhy() {
-        String paymentId = PaymentApi.paymentIdOf(api.create(key(), "ORDER-1"));
+        String paymentId = OrderlessPayments.create(jdbc);
         api.authorize(paymentId, key());
         api.settle(paymentId, key());
 
@@ -125,7 +117,7 @@ class PaymentRulesTest {
 
     @Test
     void refusesToRefundAPaymentThatIsNotSettled() {
-        String paymentId = PaymentApi.paymentIdOf(api.create(key(), "ORDER-1"));
+        String paymentId = OrderlessPayments.create(jdbc);
         assertNotRefundable(api.refund(paymentId, key()), "Only SETTLED payments can be refunded");
         api.authorize(paymentId, key());
         assertNotRefundable(api.refund(paymentId, key()), "Only SETTLED payments can be refunded");
@@ -139,7 +131,7 @@ class PaymentRulesTest {
 
     @Test
     void aRefundNeedsAReasonThatFits() {
-        String paymentId = PaymentApi.paymentIdOf(api.create(key(), "ORDER-1"));
+        String paymentId = OrderlessPayments.create(jdbc);
         api.authorize(paymentId, key());
         api.settle(paymentId, key());
 

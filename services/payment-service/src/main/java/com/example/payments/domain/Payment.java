@@ -22,13 +22,9 @@ public class Payment {
     @Column(name = "merchant_reference", nullable = false, length = 128)
     private String merchantReference;
 
-    /** The order this payment was made for; null for a payment made over the HTTP API. Only commands set it. */
+    /** The order this payment was made for; null for one made over HTTP, when callers could still do that. */
     @Column(name = "order_id", unique = true, updatable = false)
     private UUID orderId;
-
-    /** The subject of the token it was created with; null for an order's payment, and for those made before there were owners. */
-    @Column(length = 255)
-    private String owner;
 
     @Column(nullable = false, precision = 19, scale = 4)
     private BigDecimal amount;
@@ -87,14 +83,6 @@ public class Payment {
 
     public void setOrderId(UUID orderId) {
         this.orderId = orderId;
-    }
-
-    public String getOwner() {
-        return owner;
-    }
-
-    public void setOwner(String owner) {
-        this.owner = owner;
     }
 
     public BigDecimal getAmount() {

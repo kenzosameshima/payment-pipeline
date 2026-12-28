@@ -2,6 +2,7 @@ package com.example.payments.api;
 
 import com.example.payments.commands.PaymentCommandHandler;
 import com.example.payments.support.Commands;
+import com.example.payments.support.OrderlessPayments;
 import com.example.payments.support.PaymentApi;
 import com.example.payments.support.PostgresTestConfig;
 import com.example.provider.Fault;
@@ -55,20 +56,20 @@ class PaymentExportTest {
         // The history refuses this, so its triggers are off for a moment. Only a superuser can do that.
         jdbc.execute("SET session_replication_role = replica; TRUNCATE payments CASCADE; RESET session_replication_role");
         operator = as(anonymous, "olga", "payments:operate");
-        payments = new PaymentApi(as(anonymous, "alice", "payments:write", "payments:operate"));
+        payments = new PaymentApi(operator);
     }
 
     @Test
     void needsTheScopeToOperatePayments() {
         assertThat(status(anonymous, EXPORT)).isEqualTo(401);
-        assertThat(status(as(anonymous, "alice", "payments:write", "orders:operate"), EXPORT)).isEqualTo(403);
+        assertThat(status(as(anonymous, "alice", "orders:operate"), EXPORT)).isEqualTo(403);
         assertThat(status(operator, EXPORT)).isEqualTo(200);
         assertThat(status(as(anonymous, "reconciliation", "reconciliation:read"), EXPORT)).isEqualTo(200);
     }
 
     @Test
-    void showsAPaymentMadeOverHttp() {
-        String id = PaymentApi.paymentIdOf(payments.create("key-1", "ORDER-1", "125.5", "USD"));
+    void showsAPaymentWithoutAnOrder() {
+        String id = OrderlessPayments.create(jdbc);
 
         Map<String, Object> payment = page("").getFirst();
 
@@ -84,7 +85,7 @@ class PaymentExportTest {
 
     @Test
     void showsARefundedPaymentWithTheSameFields() {
-        String id = PaymentApi.paymentIdOf(payments.create("key-5", "ORDER-1", "125.5", "USD"));
+        String id = OrderlessPayments.create(jdbc);
         payments.authorize(id, "key-6");
         payments.settle(id, "key-7");
         payments.refund(id, "key-8");
@@ -136,7 +137,7 @@ class PaymentExportTest {
      */
     @Test
     void aPaymentTheProviderIsBeingAskedAboutCountsAsJustChanged() {
-        String id = PaymentApi.paymentIdOf(payments.create("key-2", "ORDER-1", "10", "USD"));
+        String id = OrderlessPayments.create(jdbc);
         payments.authorize(id, "key-3");
         jdbc.update("UPDATE payments SET updated_at = now() - interval '1 hour'");
         jdbc.update("UPDATE provider_operations SET updated_at = now() - interval '1 hour'");

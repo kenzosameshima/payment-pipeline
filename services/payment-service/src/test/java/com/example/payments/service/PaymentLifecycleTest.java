@@ -22,6 +22,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -151,7 +152,7 @@ class PaymentLifecycleTest {
     }
 
     private Payment created() {
-        return lifecycle.create("ORDER-" + java.util.UUID.randomUUID(), new BigDecimal("125.5"), "usd");
+        return lifecycle.createForOrder(UUID.randomUUID(), new BigDecimal("125.5"), "usd");
     }
 
     private Payment authorized() {

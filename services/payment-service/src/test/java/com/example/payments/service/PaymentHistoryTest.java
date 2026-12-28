@@ -3,6 +3,7 @@ package com.example.payments.service;
 import com.example.payments.commands.PaymentCommandHandler;
 import com.example.payments.provider.ProviderWorker;
 import com.example.payments.support.Commands;
+import com.example.payments.support.OrderlessPayments;
 import com.example.payments.support.PaymentApi;
 import com.example.payments.support.PostgresTestConfig;
 import com.jayway.jsonpath.JsonPath;
@@ -39,16 +40,16 @@ class PaymentHistoryTest {
 
     @Test
     void whoMovedMoneyOverHttpIsKept() {
-        PaymentApi merchant = new PaymentApi(as(http, "mary", "payments:write"));
+        PaymentApi colleague = new PaymentApi(as(http, "otto", "payments:operate"));
         PaymentApi operator = new PaymentApi(as(http, "olga", "payments:operate"));
-        String id = PaymentApi.paymentIdOf(merchant.create(key(), "ORDER-1"));
-        merchant.authorize(id, key());
+        String id = OrderlessPayments.create(jdbc);
+        colleague.authorize(id, key());
         operator.settle(id, key());
         operator.refund(id, key());
 
         assertThat(history(UUID.fromString(id))).containsExactly(
                 "- > CREATED: HTTP by mary",
-                "CREATED > AUTHORIZED: PROVIDER_ANSWER by mary",
+                "CREATED > AUTHORIZED: PROVIDER_ANSWER by otto",
                 "AUTHORIZED > SETTLED: PROVIDER_ANSWER by olga",
                 "SETTLED > REFUNDED: PROVIDER_ANSWER by olga");
     }
@@ -100,14 +101,14 @@ class PaymentHistoryTest {
 
     @Test
     void operatorsReadIt() {
-        String id = PaymentApi.paymentIdOf(new PaymentApi(as(http, "mary", "payments:write")).create(key(), "ORDER-1"));
+        String id = OrderlessPayments.create(jdbc);
         String path = "/api/v1/payments/" + id + "/history";
 
         ResponseEntity<String> read = as(http, "olga", "payments:operate").getForEntity(path, String.class);
 
         assertThat(read.getStatusCode().value()).isEqualTo(200);
         assertThat(JsonPath.<List<String>>read(read.getBody(), "$[*].actor")).containsExactly("mary");
-        assertThat(as(http, "mary", "payments:write").getForEntity(path, String.class).getStatusCode().value()).isEqualTo(403);
+        assertThat(as(http, "mary", "orders:operate").getForEntity(path, String.class).getStatusCode().value()).isEqualTo(403);
         assertThat(as(http, "olga", "payments:operate").getForEntity("/api/v1/payments/" + UUID.randomUUID() + "/history", String.class)
                 .getStatusCode().value()).isEqualTo(404);
     }
