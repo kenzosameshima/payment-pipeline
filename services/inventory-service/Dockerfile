@@ -2,7 +2,7 @@
 #   docker build -f services/inventory-service/Dockerfile .
 
 # Build stage
-FROM maven:3.9.9-eclipse-temurin-21 AS builder
+FROM maven:3.10.2-eclipse-temurin-27 AS builder
 
 WORKDIR /build
 # Maven needs the POM of every module the parent lists, even when only one is built.
