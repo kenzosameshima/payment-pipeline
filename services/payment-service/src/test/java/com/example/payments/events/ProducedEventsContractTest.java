@@ -5,6 +5,7 @@ import com.example.payments.commands.PaymentCommandHandler;
 import com.example.payments.provider.ProviderWorker;
 import com.example.payments.support.Commands;
 import com.example.payments.support.Contracts;
+import com.example.payments.support.OrderlessPayments;
 import com.example.payments.support.PaymentApi;
 import com.example.payments.support.PostgresTestConfig;
 import com.example.payments.support.ProducedMessage;
@@ -24,7 +25,6 @@ import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 import static com.example.httpsecurity.test.TestTokens.as;
-import static com.example.payments.support.PaymentApi.paymentIdOf;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.DynamicTest.dynamicTest;
 
@@ -104,7 +104,6 @@ class ProducedEventsContractTest {
             handle(Commands.refund(orderId));
             return forOrder(orderId, "PaymentRefundRejected");
         });
-        producers.put("payment-created-over-http", () -> overHttp("PaymentCreated"));
         producers.put("payment-authorized-over-http", () -> overHttp("PaymentAuthorized"));
         producers.put("payment-settled-over-http", () -> overHttp("PaymentSettled"));
         producers.put("payment-refunded-over-http", () -> overHttp("PaymentRefunded"));
@@ -135,10 +134,10 @@ class ProducedEventsContractTest {
                 Map.of("paymentId", paymentId, "orderId", orderId, "merchantReference", orderId));
     }
 
-    /** A payment made, authorized, settled and refunded over the HTTP API, for no order. */
+    /** A payment for no order, authorized, settled and refunded over the HTTP API. */
     private Sent overHttp(String eventType) {
-        PaymentApi api = new PaymentApi(as(anonymous, "olga", "payments:write", "payments:operate"));
-        String paymentId = paymentIdOf(api.create("create-" + UUID.randomUUID(), "INVOICE-1001"));
+        PaymentApi api = new PaymentApi(as(anonymous, "olga", "payments:operate"));
+        String paymentId = OrderlessPayments.create(jdbc, "INVOICE-1001", "125.5", "USD");
         api.authorize(paymentId, "authorize-" + UUID.randomUUID());
         api.settle(paymentId, "settle-" + UUID.randomUUID());
         api.refund(paymentId, "refund-" + UUID.randomUUID());

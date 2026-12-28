@@ -4,6 +4,7 @@ import com.example.httpsecurity.Caller;
 import com.example.orders.order.Intervention;
 import com.example.orders.order.OrderService;
 import com.example.orders.order.OrderStatus;
+import com.example.orders.order.OrderStatusChanges;
 import com.example.orders.saga.OrderSaga;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
@@ -71,6 +72,12 @@ public class OrderOperatorController {
     public List<OrderExportRow> export(@RequestParam(required = false) UUID after,
                                        @RequestParam(defaultValue = "500") @Min(1) @Max(500) int limit) {
         return orders.export(after, limit);
+    }
+
+    /** Every status the order has had and what changed it, oldest first. */
+    @GetMapping("/{id}/history")
+    public List<OrderStatusChanges.Change> history(@PathVariable UUID id) {
+        return orders.history(id);
     }
 
     /** What operators did to the order, oldest first. */

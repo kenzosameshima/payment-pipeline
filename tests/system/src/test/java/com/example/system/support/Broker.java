@@ -14,11 +14,15 @@ import org.apache.kafka.common.serialization.StringSerializer;
 import org.testcontainers.DockerClientFactory;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.wait.strategy.Wait;
+import org.testcontainers.utility.MountableFile;
 
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.TreeSet;
@@ -29,7 +33,10 @@ import java.util.stream.Collectors;
 
 import static org.awaitility.Awaitility.await;
 
-/** The Redpanda broker, started as in docker-compose.yml, and what an operator can see and do on it. */
+/**
+ * The Redpanda broker, started as in docker-compose.yml, with a certificate of scripts/dev-certs.sh and the users and permissions
+ * of kafka/setup.sh, and what can be seen and done on it as its superuser.
+ */
 public final class Broker {
 
     public static final String DEAD_LETTER_SUFFIX = ".DLT";
@@ -41,15 +48,43 @@ public final class Broker {
             "order-service", List.of("payment.events", "inventory.events"),
             "ledger-service", List.of("payment.events"));
 
+    private static final String SUPERUSER = "admin";
+    private static final List<String> USERS = List.of("order-service", "payment-service", "inventory-service", "ledger-service", "operator");
+
+    /** The script runs in the container, which has what it needs. The broker's private key never leaves it. */
+    private static final String CERTIFICATES = "/tmp/certs";
+    private static final String AUTHORITY = CERTIFICATES + "/ca.pem";
+    private static final String CERTIFICATE = "enabled: true, cert_file: " + CERTIFICATES + "/broker.pem, key_file: "
+            + CERTIFICATES + "/broker-key.pem";
+
     private final int port = Ports.free();
+    private final Path authority = Path.of("target", "broker-ca.pem");
     private final GenericContainer<?> container;
     private Admin admin;
 
     Broker() {
         container = new GenericContainer<>("docker.redpanda.com/redpandadata/redpanda:v24.2.7")
+                // Making the certificates again does nothing, so the broker keeps its own when it comes back after a crash.
+                .withCreateContainerCmdModifier(create -> create.withEntrypoint(
+                        "bash", "-c", "bash /scripts/dev-certs.sh " + CERTIFICATES + " && exec rpk \"$@\"", "rpk"))
                 .withCommand("redpanda", "start", "--smp=1", "--memory=512M", "--overprovisioned", "--node-id=0",
                         "--kafka-addr=internal://0.0.0.0:9092,external://0.0.0.0:19092",
-                        "--advertise-kafka-addr=internal://127.0.0.1:9092,external://" + address())
+                        "--advertise-kafka-addr=internal://localhost:9092,external://" + address(),
+                        "--set", "redpanda.kafka_api_tls=[{name: internal, " + CERTIFICATE + "}, {name: external, " + CERTIFICATE + "}]",
+                        "--set", "redpanda.admin_api_tls=[{" + CERTIFICATE + "}]")
+                .withEnv("RP_BOOTSTRAP_USER", SUPERUSER + ":" + password(SUPERUSER) + ":SCRAM-SHA-256")
+                .withEnv("RPK_USER", SUPERUSER)
+                .withEnv("RPK_PASS", password(SUPERUSER))
+                .withEnv("RPK_SASL_MECHANISM", "SCRAM-SHA-256")
+                .withEnv("RPK_BROKERS", "localhost:9092")
+                .withEnv("RPK_ADMIN_HOSTS", "localhost:9644")
+                .withEnv("RPK_TLS_ENABLED", "true")
+                .withEnv("RPK_TLS_CA", AUTHORITY)
+                .withEnv("RPK_ADMIN_TLS_ENABLED", "true")
+                .withEnv("RPK_ADMIN_TLS_CA", AUTHORITY)
+                .withCopyFileToContainer(MountableFile.forHostPath("../../scripts/dev-certs.sh"), "/scripts/dev-certs.sh")
+                .withCopyFileToContainer(MountableFile.forHostPath("../../kafka/bootstrap.yaml"), "/etc/redpanda/.bootstrap.yaml")
+                .withCopyFileToContainer(MountableFile.forHostPath("../../kafka/setup.sh"), "/kafka/setup.sh")
                 .withExposedPorts(19092)
                 .waitingFor(Wait.forLogMessage(".*Successfully started Redpanda!.*", 1));
         container.setPortBindings(List.of(port + ":19092"));
@@ -64,10 +99,12 @@ public final class Broker {
     }
 
     void configure() {
-        // This image acknowledges a message before it is on disk, so killing the broker can lose messages it had
-        // acknowledged. That is the broker breaking its promise, not what these tests are about.
+        container.copyFileFromContainer(AUTHORITY, authority.toString());
         try {
-            var result = container.execInContainer("rpk", "cluster", "config", "set", "write_caching_default", "false");
+            List<String> command = new ArrayList<>(List.of("env"));
+            USERS.forEach(user -> command.add(user.toUpperCase(Locale.ROOT).replace('-', '_') + "_PASSWORD=" + password(user)));
+            command.addAll(List.of("bash", "/kafka/setup.sh"));
+            var result = container.execInContainer(command.toArray(String[]::new));
             if (result.getExitCode() != 0) {
                 throw new IllegalStateException("Cannot configure the broker: " + result);
             }
@@ -77,7 +114,38 @@ public final class Broker {
             Thread.currentThread().interrupt();
             throw new IllegalStateException(ex);
         }
-        admin = Admin.create(Map.of("bootstrap.servers", address()));
+        admin = Admin.create(clientOf(SUPERUSER));
+    }
+
+    /** What a service needs to trust the broker and log in as itself, as in docker-compose.yml. */
+    Map<String, String> settingsOf(String service) {
+        return Map.of(
+                "SPRING_KAFKA_BOOTSTRAP_SERVERS", address(),
+                "SPRING_KAFKA_SECURITY_PROTOCOL", "SASL_SSL",
+                "SPRING_KAFKA_SSL_TRUSTSTORETYPE", "PEM",
+                "SPRING_KAFKA_SSL_TRUSTSTORELOCATION", authority.toUri().toString(),
+                "SPRING_KAFKA_PROPERTIES_SASL_MECHANISM", "SCRAM-SHA-256",
+                "SPRING_KAFKA_PROPERTIES_SASL_JAAS_CONFIG", login(service));
+    }
+
+    /** The settings of a Kafka client with the rights of this user, and nothing more. */
+    public Map<String, Object> clientOf(String user) {
+        return Map.of(
+                "bootstrap.servers", address(),
+                "security.protocol", "SASL_SSL",
+                "ssl.truststore.type", "PEM",
+                "ssl.truststore.location", authority.toAbsolutePath().toString(),
+                "sasl.mechanism", "SCRAM-SHA-256",
+                "sasl.jaas.config", login(user));
+    }
+
+    private static String login(String user) {
+        return "org.apache.kafka.common.security.scram.ScramLoginModule required username=\"" + user
+                + "\" password=\"" + password(user) + "\";";
+    }
+
+    private static String password(String user) {
+        return user + "_pass";
     }
 
     public void kill() {
@@ -141,7 +209,8 @@ public final class Broker {
 
     /** Everything a topic holds, oldest first within a partition. */
     public List<ConsumerRecord<String, String>> read(String topic) {
-        Map<String, Object> settings = Map.of("bootstrap.servers", address(), "enable.auto.commit", false);
+        Map<String, Object> settings = new HashMap<>(clientOf(SUPERUSER));
+        settings.put("enable.auto.commit", false);
         List<ConsumerRecord<String, String>> records = new ArrayList<>();
         // No group: reading must not disturb the services' offsets.
         try (KafkaConsumer<String, String> consumer = new KafkaConsumer<>(settings, new StringDeserializer(), new StringDeserializer())) {
@@ -163,7 +232,8 @@ public final class Broker {
 
     /** Publishes these messages again to the topic, with the key, body and headers they have, in this order. */
     public void publish(String topic, List<ConsumerRecord<String, String>> records) {
-        Map<String, Object> settings = Map.of("bootstrap.servers", address(), "acks", "all");
+        Map<String, Object> settings = new HashMap<>(clientOf(SUPERUSER));
+        settings.put("acks", "all");
         try (KafkaProducer<String, String> producer = new KafkaProducer<>(settings, new StringSerializer(), new StringSerializer())) {
             for (ConsumerRecord<String, String> record : records) {
                 get(producer.send(new ProducerRecord<>(topic, null, record.key(), record.value(), record.headers())));

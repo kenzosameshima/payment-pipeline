@@ -23,7 +23,7 @@ class DuplicateMessagesIT {
     @Test
     void messagesDeliveredAgainChangeNothing(Pipeline pipeline) {
         Orders orders = new Orders(pipeline, 10);
-        List<String> ids = List.of(orders.place(2, "125.50"), orders.place(1, "402"), orders.place(50, "80.25"));
+        List<String> ids = List.of(orders.place(2, "125.50"), orders.place(1, "402"), orders.place(50, "80.50"));
         orders.assertConsistent();
         assertThat(ids).extracting(orders::status).containsExactly("CONFIRMED", "REJECTED", "CANCELLED");
         Map<TopicPartition, Long> messagesBefore = pipeline.awaitQuiet();

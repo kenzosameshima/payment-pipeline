@@ -5,6 +5,7 @@ import com.example.payments.events.PaymentEventType;
 import com.example.payments.events.PaymentEvents;
 import com.example.payments.provider.ProviderOperation.Kind;
 import com.example.payments.provider.ProviderOperation.Status;
+import com.example.payments.repository.ChangeCause;
 import com.example.payments.repository.PaymentRepository;
 import com.example.payments.service.PaymentLifecycle;
 import org.springframework.stereotype.Service;
@@ -21,12 +22,15 @@ public class ProviderAnswers {
     private final PaymentRepository payments;
     private final PaymentLifecycle lifecycle;
     private final PaymentEvents events;
+    private final ChangeCause cause;
 
-    public ProviderAnswers(ProviderOperations operations, PaymentRepository payments, PaymentLifecycle lifecycle, PaymentEvents events) {
+    public ProviderAnswers(ProviderOperations operations, PaymentRepository payments, PaymentLifecycle lifecycle, PaymentEvents events,
+                           ChangeCause cause) {
         this.operations = operations;
         this.payments = payments;
         this.lifecycle = lifecycle;
         this.events = events;
+        this.cause = cause;
     }
 
     @Transactional
@@ -35,6 +39,7 @@ public class ProviderAnswers {
         if (!operations.complete(operation.id(), answer.approved() ? Status.APPROVED : Status.REFUSED, answer.reference(), answer.reason())) {
             return;
         }
+        cause.isAnswerTo(operation.id());
         switch (operation.kind()) {
             case AUTHORIZE -> {
                 if (answer.approved()) {

@@ -1,0 +1,88 @@
+# What each alert means and what to do about it: docs/operations.md. Tested by alerts-test.yml.
+#
+# Gauges that are read from a database are the same in every instance of a service, so they are combined with max, not sum.
+groups:
+  - name: orders
+    rules:
+      - alert: OrdersNeedAttention
+        expr: max(orders_by_status{status="NEEDS_ATTENTION"}) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $value }} order(s) cannot finish by themselves"
+          runbook: docs/operations.md#ordersneedattention
+
+      - alert: OrderStepsTimeOut
+        expr: sum by (status) (increase(orders_saga_timeouts_total[5m])) > 5
+        labels:
+          severity: warning
+        annotations:
+          summary: "Orders in {{ $labels.status }} get no answer in time"
+          runbook: docs/operations.md#orderstepstimeout
+
+  - name: messaging
+    rules:
+      # The oldest waiting message, not how many there are: many that leave within a second are only load.
+      - alert: OutboxStuck
+        expr: max by (application) (outbox_oldest_pending_age_seconds) > 30
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.application }} has not been able to publish a message for {{ $value | humanizeDuration }}"
+          runbook: docs/operations.md#outboxstuck
+
+      # A counter exists only once it has counted, and increase() does not see the step from nothing to 1. The second half does.
+      - alert: MessageDeadLettered
+        expr: |
+          sum by (application, topic) (
+            increase(messaging_consumer_dead_lettered_total[10m]) > 0
+            or
+            (messaging_consumer_dead_lettered_total unless messaging_consumer_dead_lettered_total offset 10m)
+          ) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.application }} gave up on a message from {{ $labels.topic }}"
+          runbook: docs/operations.md#messagedeadlettered
+
+      - alert: MessagesKeepFailing
+        expr: sum by (application, topic) (rate(messaging_consumer_attempt_failures_total[1m])) > 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.application }} keeps failing to handle messages from {{ $labels.topic }}"
+          runbook: docs/operations.md#messageskeepfailing
+
+  - name: payments
+    rules:
+      - alert: ProviderDoesNotAnswer
+        expr: max(payments_provider_oldest_pending_seconds) > 60
+        labels:
+          severity: critical
+        annotations:
+          summary: "The payment provider has owed an answer for {{ $value | humanizeDuration }}"
+          runbook: docs/operations.md#providerdoesnotanswer
+
+  - name: services
+    rules:
+      - alert: ServiceDown
+        expr: up{job="services"} == 0
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.application }} cannot be scraped"
+          runbook: docs/operations.md#servicedown
+
+      - alert: ServerErrors
+        expr: |
+          sum by (application) (rate(http_server_requests_seconds_count{outcome="SERVER_ERROR"}[5m]))
+            / sum by (application) (rate(http_server_requests_seconds_count[5m])) > 0.05
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of the requests to {{ $labels.application }} fail"
+          runbook: docs/operations.md#servererrors

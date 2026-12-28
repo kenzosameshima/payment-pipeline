@@ -6,6 +6,7 @@ FROM maven:3.9.9-eclipse-temurin-21 AS builder
 WORKDIR /build
 # Maven needs the POM of every module the parent lists, even when only one is built.
 COPY pom.xml .
+COPY libs/observability/pom.xml libs/observability/pom.xml
 COPY libs/messaging/pom.xml libs/messaging/pom.xml
 COPY libs/http-security/pom.xml libs/http-security/pom.xml
 COPY services/provider-simulator/pom.xml services/provider-simulator/pom.xml

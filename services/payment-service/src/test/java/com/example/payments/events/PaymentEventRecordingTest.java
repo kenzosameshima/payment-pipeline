@@ -1,6 +1,9 @@
 package com.example.payments.events;
 
+import com.example.payments.commands.PaymentCommandHandler;
 import com.example.payments.domain.Payment;
+import com.example.payments.support.Commands;
+import com.example.payments.support.OrderlessPayments;
 import com.example.payments.support.PaymentApi;
 import com.example.payments.support.PostgresTestConfig;
 import com.jayway.jsonpath.JsonPath;
@@ -25,7 +28,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.ArrayList;
 
 import static com.example.httpsecurity.test.TestTokens.as;
-import static com.example.payments.support.PaymentApi.paymentIdOf;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -34,7 +36,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * can be inspected.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = {"outbox.relay.enabled=false", "spring.kafka.listener.auto-startup=false"})
+        properties = {"outbox.relay.enabled=false", "spring.kafka.listener.auto-startup=false",
+                "payments.provider.worker.enabled=false"})
 @Import(PostgresTestConfig.class)
 class PaymentEventRecordingTest {
 
@@ -47,11 +50,14 @@ class PaymentEventRecordingTest {
     @Autowired
     private PaymentEvents events;
 
+    @Autowired
+    private PaymentCommandHandler commands;
+
     private PaymentApi api;
 
     @Autowired
     void callAsSomebodyWhoMayDoEverything(TestRestTemplate anonymous) {
-        http = as(anonymous, "olga", "payments:write", "payments:operate", "metrics:read");
+        http = as(anonymous, "olga", "payments:operate", "metrics:read");
     }
 
     @BeforeEach
@@ -61,7 +67,9 @@ class PaymentEventRecordingTest {
 
     @Test
     void creatingAPaymentRecordsOnePaymentCreatedEvent() {
-        String paymentId = paymentIdOf(api.create(key("create"), ref()));
+        UUID orderId = UUID.randomUUID();
+        commands.handle(Commands.authorize(orderId, "125.5", "USD"));
+        String paymentId = jdbc.queryForObject("SELECT id::text FROM payments WHERE order_id = ?", String.class, orderId);
 
         List<Map<String, Object>> events = eventsOf(paymentId);
 
@@ -82,37 +90,31 @@ class PaymentEventRecordingTest {
 
     @Test
     void eachStateTransitionRecordsOneEventInOrder() {
-        String paymentId = paymentIdOf(api.create(key("create"), ref()));
+        String paymentId = OrderlessPayments.create(jdbc);
         api.authorize(paymentId, key("authorize"));
         api.settle(paymentId, key("settle"));
 
         assertThat(eventsOf(paymentId)).extracting(e -> e.get("event_type"))
-                .containsExactly("PaymentCreated", "PaymentAuthorized", "PaymentSettled");
+                .containsExactly("PaymentAuthorized", "PaymentSettled");
     }
 
     @Test
     void replayingARequestDoesNotRecordAnotherEvent() {
-        String createKey = key("create");
-        String ref = ref();
-        String paymentId = paymentIdOf(api.create(createKey, ref));
-        api.create(createKey, ref);
+        String paymentId = OrderlessPayments.create(jdbc);
+        String key = key("authorize");
+        api.authorize(paymentId, key);
+        api.authorize(paymentId, key);
 
-        String authorizeKey = key("authorize");
-        api.authorize(paymentId, authorizeKey);
-        api.authorize(paymentId, authorizeKey);
-
-        assertThat(eventsOf(paymentId)).extracting(e -> e.get("event_type"))
-                .containsExactly("PaymentCreated", "PaymentAuthorized");
+        assertThat(eventsOf(paymentId)).extracting(e -> e.get("event_type")).containsExactly("PaymentAuthorized");
     }
 
     @Test
     void parallelDuplicatesRecordExactlyOneEvent() throws Exception {
-        String key = key("create");
-        String ref = ref();
+        String paymentId = OrderlessPayments.create(jdbc);
+        String key = key("authorize");
         int callers = 20;
 
         ExecutorService pool = Executors.newFixedThreadPool(callers);
-        String paymentId;
         try {
             CountDownLatch ready = new CountDownLatch(callers);
             CountDownLatch go = new CountDownLatch(1);
@@ -121,16 +123,14 @@ class PaymentEventRecordingTest {
                 futures.add(pool.submit(() -> {
                     ready.countDown();
                     go.await();
-                    return api.create(key, ref);
+                    return api.authorize(paymentId, key);
                 }));
             }
             ready.await();
             go.countDown();
-            paymentId = null;
             for (Future<ResponseEntity<String>> future : futures) {
                 ResponseEntity<String> response = future.get(60, TimeUnit.SECONDS);
-                assertThat(response.getStatusCode().value()).isEqualTo(201);
-                paymentId = paymentIdOf(response);
+                assertThat(response.getStatusCode().value()).isEqualTo(200);
             }
         } finally {
             pool.shutdownNow();
@@ -141,13 +141,13 @@ class PaymentEventRecordingTest {
 
     @Test
     void aRejectedTransitionRecordsNoEvent() {
-        String paymentId = paymentIdOf(api.create(key("create"), ref()));
+        String paymentId = OrderlessPayments.create(jdbc);
         api.authorize(paymentId, key("authorize"));
 
         ResponseEntity<String> secondAuthorization = api.authorize(paymentId, key("authorize-again"));
 
         assertThat(secondAuthorization.getStatusCode().value()).isEqualTo(422);
-        assertThat(eventsOf(paymentId)).hasSize(2);
+        assertThat(eventsOf(paymentId)).as("the first one's").hasSize(1);
     }
 
     @Test
@@ -164,9 +164,5 @@ class PaymentEventRecordingTest {
 
     private static String key(String prefix) {
         return prefix + "-" + UUID.randomUUID();
-    }
-
-    private static String ref() {
-        return "ORDER-" + UUID.randomUUID();
     }
 }

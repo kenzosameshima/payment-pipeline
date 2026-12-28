@@ -6,6 +6,7 @@ import com.example.orders.support.Events;
 import com.example.orders.support.KafkaTestSupport;
 import com.example.orders.support.ParticipantSimulator;
 import com.example.orders.support.PostgresTestConfig;
+import com.example.orders.support.Prices;
 import com.example.orders.support.RedpandaTestConfig;
 import com.jayway.jsonpath.JsonPath;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -73,6 +74,12 @@ class OrderSagaKafkaTest {
 
     @Autowired
     private MeterRegistry meters;
+
+    @BeforeEach
+    void setPrices() {
+        Prices.set(jdbc, "WIDGET-1", "USD", "50.25");
+        Prices.set(jdbc, "GADGET-9", "USD", "25");
+    }
 
     private ParticipantSimulator participants;
 

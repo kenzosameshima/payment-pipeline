@@ -87,7 +87,7 @@ These are not reported, because they are as intended: a `DECLINED` payment the p
 never asked) or only knows as `NONE` (it refused); a `VOIDED` one it does not know (voided before it was asked); an undone
 order that names no payment, or has none (it was given up before it heard of one); a `CANCELLED` or `REJECTED` order whose
 payment is `REFUNDED` (the money is back); the ledger entry of a `REFUNDED` payment, with all of it refunded; and a payment
-without an order (made over HTTP).
+without an order (made over HTTP, when the payment service still allowed that).
 
 ## Limits
 

@@ -6,6 +6,7 @@ import com.example.orders.order.OrderStatus;
 import com.example.orders.saga.OrderSaga;
 import com.example.orders.support.Events;
 import com.example.orders.support.PostgresTestConfig;
+import com.example.orders.support.Prices;
 import com.jayway.jsonpath.JsonPath;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -52,6 +53,11 @@ class OrderOperatorApiTest {
 
     private TestRestTemplate alice;
     private TestRestTemplate olga;
+
+    @BeforeEach
+    void setPrices() {
+        Prices.set(jdbc, "WIDGET-1", "USD", "62.75");
+    }
 
     @BeforeEach
     void callers() {
@@ -218,7 +224,8 @@ class OrderOperatorApiTest {
 
     @Test
     void theExportShowsWhatAReconciliationNeeds() {
-        jdbc.execute("TRUNCATE orders CASCADE");
+        // The history refuses this, so its triggers are off for a moment. Only a superuser can do that.
+        jdbc.execute("SET session_replication_role = replica; TRUNCATE orders CASCADE; RESET session_replication_role");
         UUID unpaid = placed();
         UUID stuck = settlementUnanswered();
 
@@ -238,7 +245,8 @@ class OrderOperatorApiTest {
 
     @Test
     void theExportIsPagedByIdUntilAnEmptyPage() {
-        jdbc.execute("TRUNCATE orders CASCADE");
+        // The history refuses this, so its triggers are off for a moment. Only a superuser can do that.
+        jdbc.execute("SET session_replication_role = replica; TRUNCATE orders CASCADE; RESET session_replication_role");
         // Ids on both sides of the sign bit: PostgreSQL orders them as text does, not as Java's UUID.compareTo.
         List<String> ids = List.of("00000000-0000-4000-8000-000000000001", "7fffffff-0000-4000-8000-000000000001",
                 "80000000-0000-4000-8000-000000000001", "80000000-0000-4000-8000-000000000002", "ffffffff-0000-4000-8000-000000000001");

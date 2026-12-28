@@ -12,6 +12,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.PrintStream;
 import java.io.UncheckedIOException;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -36,10 +37,10 @@ public final class Pipeline implements AutoCloseable {
     private static final Logger log = LoggerFactory.getLogger(Pipeline.class);
     private static final String READINESS = "/actuator/health/readiness";
 
-    private final Database orderDatabase = new Database("orders");
-    private final Database paymentDatabase = new Database("payments");
-    private final Database inventoryDatabase = new Database("inventory");
-    private final Database ledgerDatabase = new Database("ledger");
+    private final Database orderDatabase = new Database("orders", "order-service");
+    private final Database paymentDatabase = new Database("payments", "payment-service");
+    private final Database inventoryDatabase = new Database("inventory", "inventory-service");
+    private final Database ledgerDatabase = new Database("ledger", "ledger-service");
     private final Broker broker = new Broker();
 
     private final KeyPair keys = TestTokens.newKeyPair();
@@ -72,6 +73,7 @@ public final class Pipeline implements AutoCloseable {
         prepareFiles();
         reaper = new Reaper(logs.resolve("reaper.log").toFile());
         Startables.deepStart(Stream.concat(databases().stream().map(Database::container), Stream.of(broker.container()))).join();
+        databases().forEach(Database::migrate);
         broker.configure();
 
         int providerPort = Ports.free();
@@ -114,7 +116,7 @@ public final class Pipeline implements AutoCloseable {
         int port = Ports.free();
         Map<String, String> settings = new HashMap<>(database.settings());
         settings.put("SERVER_PORT", String.valueOf(port));
-        settings.put("SPRING_KAFKA_BOOTSTRAP_SERVERS", broker.address());
+        settings.putAll(broker.settingsOf(name));
         settings.put("SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_PUBLICKEYLOCATION", publicKey.toUri().toString());
         settings.put("HTTPSECURITY_ISSUER", TestTokens.ISSUER);
         settings.putAll(more);
@@ -144,6 +146,10 @@ public final class Pipeline implements AutoCloseable {
         return paymentDatabase;
     }
 
+    public Database inventoryDatabase() {
+        return inventoryDatabase;
+    }
+
     public Database ledgerDatabase() {
         return ledgerDatabase;
     }
@@ -161,6 +167,12 @@ public final class Pipeline implements AutoCloseable {
     }
 
     // ---- the APIs --------------------------------------------------------------------------------------------
+
+    /** What a unit costs from now on, in USD. */
+    void setPrice(String sku, BigDecimal unitPrice) {
+        Http.send("PUT", orders.url() + "/api/v1/prices/" + sku + "/USD", token("prices:operate"),
+                Map.of("unitPrice", unitPrice.toPlainString()), Map.of()).expect(200);
+    }
 
     /** Places an order and returns it as the service accepted it. */
     JsonNode placeOrder(String sku, int quantity, String amount, String idempotencyKey) {

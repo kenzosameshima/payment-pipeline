@@ -47,7 +47,7 @@ record Snapshot(List<Order> orders, List<Payment> payments, List<LedgerEntry> en
     record Order(String id, OrderStatus status, String paymentId, Money money, Instant updatedAt) {
     }
 
-    /** @param orderId null for a payment made over HTTP */
+    /** @param orderId null for a payment that was made over HTTP */
     record Payment(String id, String orderId, PaymentStatus status, Money money, Instant updatedAt) {
     }
 

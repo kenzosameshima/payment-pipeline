@@ -48,9 +48,10 @@ before they had a payment, and the inventory service a released reservation, so 
 undoing (a dead letter someone reprocesses) does nothing.
 
 **A payment is linked to its order by a field only commands can set.** Payment events carry an `orderId` if, and only
-if, the payment was made by an `AuthorizePayment` command. The link used to be the merchant reference, which is free text
+if, the payment was made by an `AuthorizePayment` command. The link used to be the merchant reference, which was free text
 on the payment service's HTTP API, so a payment of 0.01 made there with an order's id in it could confirm an order of
-500. The HTTP API also refuses to authorize or settle an order's payment. As a second guard, the saga compares the
+500. That API no longer makes payments at all ([ADR 0004](0004-http-authentication.md)), and it refuses to authorize or
+settle an order's payment. As a second guard, the saga compares the
 amount, the currency and the payment id with the order's: a wrong authorization is voided, and a wrong settlement goes to
 `NEEDS_ATTENTION`. A refund of another payment or amount does not cancel the order either.
 

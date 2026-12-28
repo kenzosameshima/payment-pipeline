@@ -7,7 +7,9 @@ import com.example.orders.order.OrderService;
 import com.example.orders.support.Contracts;
 import com.example.orders.support.Events;
 import com.example.orders.support.PostgresTestConfig;
+import com.example.orders.support.Prices;
 import com.example.orders.support.ProducedMessage;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
@@ -65,6 +67,12 @@ class ProducedCommandsContractTest {
     }
 
     private record Sent(UUID orderId, String commandType) {
+    }
+
+    @BeforeEach
+    void setPrices() {
+        Prices.set(jdbc, "WIDGET-1", "USD", "50.25");
+        Prices.set(jdbc, "GADGET-9", "USD", "25");
     }
 
     @TestFactory

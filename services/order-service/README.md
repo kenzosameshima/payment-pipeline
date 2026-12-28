@@ -10,14 +10,21 @@ shared [messaging library](../../libs/messaging/README.md), and the verification
 ## Placing an order
 
 ```bash
-TOKEN=$(scripts/dev-token.sh alice orders:write orders:read)      # from the repository root, for the local stack only
+# from the repository root, for the local stack only
+TOKEN=$(scripts/dev-token.sh alice orders:write orders:read)
+PRICES=$(scripts/dev-token.sh paula prices:operate)
+
+# an item without a price cannot be ordered
+curl -X PUT localhost:8083/api/v1/prices/WIDGET-1/USD -H "Authorization: Bearer $PRICES" -H 'Content-Type: application/json' -d '{"unitPrice":"50.25"}'
+curl -X PUT localhost:8083/api/v1/prices/GADGET-9/USD -H "Authorization: Bearer $PRICES" -H 'Content-Type: application/json' -d '{"unitPrice":"25"}'
 
 curl -i -X POST localhost:8083/api/v1/orders -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' -H 'Idempotency-Key: order-2026-10-04-001' \
   -d '{"items":[{"sku":"WIDGET-1","quantity":2},{"sku":"GADGET-9","quantity":1}],"amount":"125.50","currency":"USD"}'
 # HTTP/1.1 202   Location: /api/v1/orders/7b1c6e2a-...
 # {"id":"7b1c6e2a-...","status":"AWAITING_PAYMENT","amount":125.5000,"currency":"USD",
-#  "items":[{"sku":"GADGET-9","quantity":1},{"sku":"WIDGET-1","quantity":2}],"paymentId":null,"failureReason":null,...}
+#  "items":[{"sku":"GADGET-9","quantity":1,"unitPrice":25.0000},{"sku":"WIDGET-1","quantity":2,"unitPrice":50.2500}],
+#  "paymentId":null,"failureReason":null,...}
 
 # poll until it is no longer AWAITING_* or CANCELLING
 curl -H "Authorization: Bearer $TOKEN" localhost:8083/api/v1/orders/7b1c6e2a-...
@@ -32,14 +39,30 @@ curl -H "Authorization: Bearer $(scripts/dev-token.sh olga orders:operate)" 'loc
   sees the latest status, not the one the first response had. The same key with a different request is refused
   (`409`). Lines of a repeated SKU are added up, so the order of lines does not matter. **Keys belong to the caller**:
   two callers can use the same key, and each gets its own order.
-- **Validated.** The amount takes at most 15 integer digits and the decimals its currency has (2 for USD, none for
+- **Priced here.** An order costs what its items cost when it is placed, in the currency it asks for. `amount` is optional and
+  is only the total the customer was shown: if the order costs anything else, it is refused with `409` and nothing is ordered.
+  The answer's `amount` says what it costs now, so the client can show that and ask again with the same key. A client that sends no
+  `amount` accepts any price. An item without a price in the currency is refused with `400`.
+- **Validated.** An amount takes at most 15 integer digits and the decimals its currency has (2 for USD, none for
   JPY), the currency is a known ISO code, an order has 1 to 100 lines with quantities 1 to 1,000,000.
+
+### Prices
+
+`PUT /api/v1/prices/{sku}/{currency}` with `{"unitPrice":"50.25"}` sets a price, `GET /api/v1/prices/{sku}` lists it in every
+currency. A new price is for new orders: an order keeps the `unitPrice` of each item, and a retry of an earlier request returns
+that order whatever the price is now. Prices are only ever added to the table, with who set them and when, so it stays known what
+something cost at any time.
+
+There is no way to take an item off sale by its price; set its stock to 0. Orders from before the service had prices show
+`unitPrice` as null. **When upgrading, set the prices first thing:** until then every new order is refused.
 
 ## Who may do what
 
 | Request | Scope | Whose orders |
 |---------|-------|--------------|
 | `POST /api/v1/orders` | `orders:write` | The order belongs to the token's subject (`sub`) |
+| `PUT /api/v1/prices/{sku}/{currency}` | `prices:operate` | |
+| `GET /api/v1/prices/{sku}` | `orders:write`, `orders:read` or `prices:operate` | |
 | `GET /api/v1/orders/{id}` | `orders:read` | The caller's own |
 | `GET /api/v1/orders/{id}` | `orders:operate` | Anybody's |
 | `GET /api/v1/orders?status=` | `orders:operate` | Everybody's |
@@ -48,6 +71,7 @@ curl -H "Authorization: Bearer $(scripts/dev-token.sh olga orders:operate)" 'loc
 | `POST /api/v1/orders/{id}/resolve` | `orders:operate` | Anybody's |
 | `POST /api/v1/orders/{id}/refund` | `orders:operate` | Anybody's |
 | `GET /api/v1/orders/{id}/interventions` | `orders:operate` | Anybody's |
+| `GET /api/v1/orders/{id}/history` | `orders:operate` | Anybody's |
 
 - Without a valid token the answer is `401`; without the scope, or for a route that has no rule, `403`. Both are problem
   details, like the service's other errors, and neither says why.
@@ -163,6 +187,23 @@ The reason grows with what happens to the order, so the last part of it is the o
 - **Everything is recorded**, in the transaction that does it: `GET /api/v1/orders/{id}/interventions` lists who did what,
   when and why, oldest first.
 
+### History
+
+`GET /api/v1/orders/{id}/history` (`orders:operate`) lists every status an order has had, oldest first: `statusBefore`, `statusAfter`, `cause`,
+`causeId`, `actor`, `reason` and `changedAt`.
+
+| `cause` | `causeId` | `actor` |
+|---------|-----------|---------|
+| `PLACED` | | The customer |
+| The type of an event, such as `PAYMENT_AUTHORIZED` | The event's id | |
+| `TIMEOUT` | | |
+| `RETRY`, `RESOLVE`, `REFUND` | | The operator |
+
+- **The database writes it**, with a trigger, so no change of a status can go without a row, not even one made by hand. That one has the
+  cause `DATABASE` and the database user as its actor.
+- **Rows are only ever added.** The database refuses to change or delete them, and the same goes for the interventions and the prices.
+- It begins with the version that introduced it. An order from before has no earlier rows.
+
 ### Export
 
 `GET /api/v1/orders/export?after=<id>&limit=<1..500, default 500>` returns orders by id, strictly after the given one, as
@@ -205,8 +246,11 @@ consumer group sent it.
 | `orders_by_status{status}` | Orders now in each status. **Alert on `NEEDS_ATTENTION` > 0.** Orders piling up in an `AWAITING_*` status mean a participant is slow or down |
 | `orders_placed_total` | Orders accepted |
 | `orders_saga_transitions_total{to}` | Transitions, counted after commit |
+| `orders_confirmation_seconds` | Histogram of the time from placing an order to its confirmation |
 | `orders_saga_timeouts_total{status}` | Waits that ran past their deadline |
 | `orders_saga_events_total{outcome}` | `applied`, `duplicate`, `ignored_stale`, `ignored_unknown_order`, `not_for_saga` |
+
+A dashboard and alerts for all services are in [Operating the pipeline](../../docs/operations.md).
 
 From the library: `outbox_oldest_pending_age_seconds` (alert on this one) and `messaging_consumer_*`.
 
@@ -237,7 +281,9 @@ docker compose up --build        # the whole stack; the order service is on :808
 | `OrderRefundTest` | Real PostgreSQL: refunding a confirmed order and one whose void came too late, who is refused and why, a refund that is refused, unanswered, retried, answered late or for another payment, **two operators refunding at once send one refund** |
 | `OrderOperatorApiTest` | Real PostgreSQL over HTTP: retry, resolve, refund, interventions and export, with their scopes, validation, refusals and paging |
 | `OrderApiTest` | Real PostgreSQL over HTTP: 202 and the saga's first command, a replay identical to the original while the order has not moved (the saga is off in this suite), 30 concurrent requests with one key, reuse of a key, validation, reading and listing, metrics |
+| `OrderPricingTest` | Real PostgreSQL over HTTP: what is charged comes from the prices, **another total than that is refused**, unpriced items, a price that changes between an order and its retry, who may set prices |
 | `OrderAccessTest` | Real PostgreSQL over HTTP: tokens that are missing or cannot be trusted, each operation's scope, a route without a rule, **somebody else's order answering exactly like an unknown one**, one key used by two callers, orders without an owner, no start without a key |
+| `OrderHistoryTest` | Real PostgreSQL: every status with its cause and who asked for it, **a change made by hand in the database shows as one**, rows that cannot be changed or deleted |
 | `OrderOwnerMigrationTest` | Real PostgreSQL: the migration keeps older orders and gives them to nobody, and makes keys unique per owner |
 | `OrderPaymentKnowledgeMigrationTest` | Real PostgreSQL: the migration keeps what is pending, claims nothing about the money of older orders, and allows a void or a refund, never both |
 | `OrderSagaKafkaTest` | Real PostgreSQL and Redpanda, with the payment and inventory services played by a scripted simulator: confirmed, refunded, declined, short stock, rejected settlement, participants that never answer, a cancellation retried until confirmed, an unconfirmed settlement healed by a late answer, every event delivered twice, non-order and malformed events |

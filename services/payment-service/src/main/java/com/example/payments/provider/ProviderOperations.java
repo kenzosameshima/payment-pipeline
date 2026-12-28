@@ -1,6 +1,7 @@
 package com.example.payments.provider;
 
 import com.example.messaging.MessagingTime;
+import com.example.observability.Traces;
 import com.example.payments.provider.ProviderOperation.Kind;
 import com.example.payments.provider.ProviderOperation.Status;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -15,7 +16,7 @@ import java.util.UUID;
 @Repository
 public class ProviderOperations {
 
-    private static final String COLUMNS = "o.id, o.payment_id, o.kind, o.status, o.attempts, o.reason";
+    private static final String COLUMNS = "o.id, o.payment_id, o.kind, o.status, o.attempts, o.reason, o.traceparent";
 
     /** Due, and not behind another unanswered operation of the same payment. */
     private static final String READY = """
@@ -25,19 +26,23 @@ public class ProviderOperations {
             """;
 
     private final JdbcClient jdbc;
+    private final Traces traces;
 
-    public ProviderOperations(JdbcClient jdbc) {
+    public ProviderOperations(JdbcClient jdbc, Traces traces) {
         this.jdbc = jdbc;
+        this.traces = traces;
     }
 
+    /** Who asked for it is what {@link com.example.payments.repository.ChangeCause} was told in this transaction. */
     public void add(UUID paymentId, Kind kind) {
         jdbc.sql("""
-                        INSERT INTO provider_operations (id, payment_id, kind, status, next_attempt_at, created_at, updated_at)
-                        VALUES (:id, :paymentId, :kind, 'PENDING', :now, :now, :now)
+                        INSERT INTO provider_operations (id, payment_id, kind, status, next_attempt_at, traceparent, requested_by, created_at, updated_at)
+                        VALUES (:id, :paymentId, :kind, 'PENDING', :now, :traceparent, NULLIF(current_setting('audit.actor', TRUE), ''), :now, :now)
                         """)
                 .param("id", UUID.randomUUID())
                 .param("paymentId", paymentId)
                 .param("kind", kind.name())
+                .param("traceparent", traces.current())
                 .param("now", MessagingTime.now())
                 .update();
     }
@@ -59,7 +64,7 @@ public class ProviderOperations {
         return jdbc.sql("UPDATE provider_operations SET attempts = attempts + 1, next_attempt_at = :leaseEnd, updated_at = :now "
                         + "WHERE id IN (SELECT o.id FROM provider_operations o WHERE " + READY
                         + "ORDER BY o.next_attempt_at LIMIT :limit FOR UPDATE SKIP LOCKED) "
-                        + "RETURNING id, payment_id, kind, status, attempts, reason")
+                        + "RETURNING id, payment_id, kind, status, attempts, reason, traceparent")
                 .param("now", now)
                 .param("leaseEnd", now.plus(lease))
                 .param("limit", limit)
@@ -73,7 +78,7 @@ public class ProviderOperations {
         return jdbc.sql("UPDATE provider_operations SET attempts = attempts + 1, next_attempt_at = :leaseEnd, updated_at = :now "
                         + "WHERE id = (SELECT o.id FROM provider_operations o WHERE o.id = :id AND " + READY
                         + "FOR UPDATE SKIP LOCKED) "
-                        + "RETURNING id, payment_id, kind, status, attempts, reason")
+                        + "RETURNING id, payment_id, kind, status, attempts, reason, traceparent")
                 .param("now", now)
                 .param("leaseEnd", now.plus(lease))
                 .param("id", id)

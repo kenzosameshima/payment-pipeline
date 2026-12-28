@@ -5,7 +5,10 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
 
-/** The scopes the API's routes need. A route that is not here is denied. Whose payment it is, PaymentService checks. */
+/**
+ * The scopes the API's routes need. A route that is not here is denied. Nobody makes a payment here:
+ * only the order saga does, by command, with the amount the order service worked out.
+ */
 @Configuration(proxyBeanMethods = false)
 class AccessConfig {
 
@@ -13,9 +16,9 @@ class AccessConfig {
     AccessRules accessRules() {
         return new AccessRules()
                 .allow(HttpMethod.GET, "/api/v1/payments/export", "payments:operate", "reconciliation:read")
-                .allow(HttpMethod.POST, "/api/v1/payments", "payments:write")
-                .allow(HttpMethod.POST, "/api/v1/payments/{paymentId}/authorize", "payments:write", "payments:operate")
+                .allow(HttpMethod.POST, "/api/v1/payments/{paymentId}/authorize", "payments:operate")
                 .allow(HttpMethod.POST, "/api/v1/payments/{paymentId}/settle", "payments:operate")
-                .allow(HttpMethod.POST, "/api/v1/payments/{paymentId}/refund", "payments:operate");
+                .allow(HttpMethod.POST, "/api/v1/payments/{paymentId}/refund", "payments:operate")
+                .allow(HttpMethod.GET, "/api/v1/payments/{paymentId}/history", "payments:operate");
     }
 }

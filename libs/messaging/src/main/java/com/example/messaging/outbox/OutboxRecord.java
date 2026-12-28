@@ -12,6 +12,7 @@ import java.util.UUID;
  * @param topic     where the relay publishes it
  * @param eventType the message type, also sent as a header
  * @param payload   JSON, forwarded verbatim
+ * @param traceparent the trace it was written in; null if there was none
  */
 public record OutboxRecord(
         long id,
@@ -20,5 +21,6 @@ public record OutboxRecord(
         String topic,
         String eventType,
         String payload,
+        String traceparent,
         OffsetDateTime createdAt) {
 }

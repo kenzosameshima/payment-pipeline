@@ -11,7 +11,11 @@ import com.example.orders.order.OrderStatus;
 import com.example.orders.saga.OrderSaga.Outcome;
 import com.example.orders.support.Events;
 import com.example.orders.support.PostgresTestConfig;
+import com.example.orders.support.Prices;
 import com.jayway.jsonpath.JsonPath;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -64,8 +68,17 @@ class OrderSagaTest {
     @Autowired
     private JdbcTemplate jdbc;
 
+    @Autowired
+    private MeterRegistry meters;
+
     @MockitoSpyBean
     private OutboxWriter outbox;
+
+    @BeforeEach
+    void setPrices() {
+        Prices.set(jdbc, "WIDGET-1", "USD", "50.25");
+        Prices.set(jdbc, "GADGET-9", "USD", "25");
+    }
 
     // ---- the happy path ------------------------------------------------------------------------------------------
 
@@ -92,6 +105,24 @@ class OrderSagaTest {
         assertThat(done.deadlineAt()).as("nothing is being waited for").isNull();
         assertThat(done.failureReason()).isNull();
         assertThat(commands(orderId)).as("no compensation on the happy path").containsExactly("AuthorizePayment", "ReserveStock", "SettlePayment");
+    }
+
+    @Test
+    void measuresHowLongACustomerWaitedForAConfirmedOrder() {
+        Timer waits = meters.timer("orders.confirmation");
+        long before = waits.count();
+        UUID confirmed = placed();
+        jdbc.update("UPDATE orders SET created_at = created_at - interval '90 seconds' WHERE id = ?", confirmed);
+        saga.on(Events.paymentAuthorized(confirmed, UUID.randomUUID()));
+        saga.on(Events.stockReserved(confirmed));
+        assertThat(waits.count()).as("not confirmed yet").isEqualTo(before);
+
+        saga.on(Events.paymentSettled(confirmed, order(confirmed).paymentId()));
+        UUID declined = placed();
+        saga.on(Events.paymentDeclined(declined, "card refused"));
+
+        assertThat(waits.count()).as("the declined order does not count").isEqualTo(before + 1);
+        assertThat(waits.max(TimeUnit.SECONDS)).isBetween(90.0, 120.0);
     }
 
     @Test

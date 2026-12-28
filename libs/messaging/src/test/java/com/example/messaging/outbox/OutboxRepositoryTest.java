@@ -58,7 +58,7 @@ class OutboxRepositoryTest {
     void recordsCarryTheirTopicKeyAndType() {
         UUID key = UUID.randomUUID();
         UUID eventId = UUID.randomUUID();
-        repository.insert(eventId, key, "inventory.commands", "ReserveStock", "{\"a\":1}", NOW);
+        repository.insert(eventId, key, "inventory.commands", "ReserveStock", "{\"a\":1}", null, NOW);
 
         OutboxRecord record = repository.findUnpublished(10).get(0);
 
@@ -75,7 +75,7 @@ class OutboxRepositoryTest {
         UUID eventId = insert("t", NOW);
         long id = repository.findUnpublished(1).get(0).id();
 
-        repository.markPublished(id, NOW);
+        repository.markPublished(List.of(id), NOW);
 
         assertThat(repository.findUnpublished(10)).isEmpty();
         assertThat(repository.countPending()).isZero();
@@ -144,7 +144,7 @@ class OutboxRepositoryTest {
 
     private UUID insert(String topic, OffsetDateTime createdAt) {
         UUID eventId = UUID.randomUUID();
-        repository.insert(eventId, UUID.randomUUID(), topic, "Test", "{}", createdAt);
+        repository.insert(eventId, UUID.randomUUID(), topic, "Test", "{}", null, createdAt);
         return eventId;
     }
 
