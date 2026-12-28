@@ -1,12 +1,15 @@
 package com.example.messaging.outbox;
 
+import java.util.concurrent.CompletableFuture;
+
 /** Delivers one outbox message to the message broker. */
 public interface OutboxPublisher {
 
     /**
-     * Blocks until the broker has acknowledged the message.
+     * Sends the message without waiting for the broker. Never throws: every failure is in the future.
      *
-     * @throws OutboxPublishException if it was not acknowledged; it stays in the outbox and is retried
+     * @return completes when the broker has acknowledged the message, or with an {@link OutboxPublishException} if it did not;
+     *         the message then stays in the outbox and is retried
      */
-    void publish(OutboxRecord record);
+    CompletableFuture<Void> publish(OutboxRecord record);
 }

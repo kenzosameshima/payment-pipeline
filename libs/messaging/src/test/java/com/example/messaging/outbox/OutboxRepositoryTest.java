@@ -75,7 +75,7 @@ class OutboxRepositoryTest {
         UUID eventId = insert("t", NOW);
         long id = repository.findUnpublished(1).get(0).id();
 
-        repository.markPublished(id, NOW);
+        repository.markPublished(List.of(id), NOW);
 
         assertThat(repository.findUnpublished(10)).isEmpty();
         assertThat(repository.countPending()).isZero();

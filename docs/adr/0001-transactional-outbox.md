@@ -33,8 +33,9 @@ decision to emit an event now commit atomically, because they are one commit.
   event again. Every event carries a stable `eventId` (payload and `event-id` header) so consumers
   can deduplicate; that is milestone 3.
 - **Ordering per payment.** Messages are keyed by `paymentId`, so one payment's events share a
-  partition. The relay publishes oldest first and **stops at the first failure**, so a later event
-  never overtakes an earlier one. A transaction-scoped PostgreSQL advisory lock allows one active
+  partition. The relay sends events with different keys together, but one with the same key only after the
+  broker has acknowledged the one before it, and **stops at the first failure**, so no event
+  overtakes another of its payment. A transaction-scoped PostgreSQL advisory lock allows one active
   relay across all instances, which keeps that guarantee when the service is scaled out.
 - **Payload stored as `TEXT`, forwarded verbatim.** The relay never queries inside it, so `jsonb`
   would add a conversion step and no capability. Money is a string in the payload.
@@ -48,14 +49,15 @@ decision to emit an event now commit atomically, because they are one commit.
 
 - **Latency.** Events leave within one poll interval (500 ms by default), not instantly.
 - **Throughput does not scale with instances.** One relay publishes at a time. That is the price of
-  simple, strict ordering; a batch of 100 per 500 ms is far above this service's load, and the
-  metrics below show when it stops being enough.
+  simple ordering. Within a batch only events with the same key wait for each other, and a full batch is
+  followed by the next at once; the metrics below show when that stops being enough.
 - **Duplicates are possible.** Consumers must be idempotent. This is a deliberate choice over
   exactly-once delivery, which would need distributed transactions across PostgreSQL and Kafka.
 - **The broker can be down without affecting payments.** Events accumulate in the outbox and drain
   when it returns. Payments keep working, which is the reason to decouple at all.
-- **Topics are auto-created** in development. In production, create `payment.events` explicitly with
-  the intended partition count.
+- **The number of partitions is the limit for consumers.** One partition is handled one message at a time.
+  [`kafka/setup.sh`](../../kafka/setup.sh) creates the topics with 6; `spring.kafka.listener.concurrency` says how many of them
+  an instance handles at once.
 
 ## Operating it
 
