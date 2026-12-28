@@ -119,8 +119,8 @@ Response:
 Amounts are always returned at the stored scale (`125.5000`) and timestamps in UTC with
 microsecond precision, so a replayed response is identical to the original, byte for byte.
 
-An amount over `payments.authorization-limit` (default 10000.00) is declined: the answer is still `200`, with
-`"status": "DECLINED"`, so check the status.
+An amount over [the limit of its currency](#authorization-limits), or in a currency without one, is declined: the answer is still
+`200`, with `"status": "DECLINED"`, so check the status.
 
 If the payment provider has not answered in time, the response is `202` with the payment still `CREATED` (or, for a
 settlement, `AUTHORIZED`; for a refund, `SETTLED`). The service keeps asking; repeat the request with the same key to learn the outcome.
@@ -220,7 +220,7 @@ Authorizing, settling, voiding and refunding ask an external payment provider (`
 [provider-simulator](../provider-simulator/README.md)). The request is committed to `provider_operations` first, the call is made with no
 transaction open, and the answer is applied in another transaction. Without an answer the provider is asked again, with the
 same idempotency key, until it answers, so a lost answer neither loses a payment nor takes it twice. An amount over
-the limit is declined without asking. See [ADR 0005](../../docs/adr/0005-payment-provider.md).
+the limit of its currency is declined without asking. See [ADR 0005](../../docs/adr/0005-payment-provider.md).
 
 One instance makes up to `payments.provider.max-concurrent-calls` (32) calls at a time from its worker, and a call without an
 answer does not hold up the others. How long the provider takes to answer decides how many operations a second that is.
@@ -228,6 +228,19 @@ answer does not hold up the others. How long the provider takes to answer decide
 Metrics: `payments_provider_calls_total{kind,outcome}` (`approved`, `refused`, `no_answer`) and
 `payments_provider_oldest_pending_seconds`, the one to alert on: operations are never given up, so one that is never
 answered only shows up as age.
+
+### Authorization limits
+
+`payments.authorization-limits` has the largest amount that can be authorized in each currency:
+
+| USD | BRL | EUR | GBP | JPY | KWD |
+|-----|-----|-----|-----|-----|-----|
+| 10000.00 | 50000.00 | 8000.00 | 7000.00 | 1000000 | 3000.000 |
+
+**A currency without a limit is not accepted.** Its payments are declined, whatever the amount, and the order is rejected like for
+any other decline, with the reason. To accept another currency, or change a limit, set it, for example with the environment variable
+`PAYMENTS_AUTHORIZATIONLIMITS_CHF=8000.00`; `0` stops accepting one of those above. The service does not start without any limit, with a
+code that is not a currency, or with an amount that is negative or not possible in its currency (`1000.5` JPY).
 
 ## History
 
@@ -332,7 +345,7 @@ Every command carries a `commandId`; the payment it concerns is found by its `or
 
 | Command | Does | If it cannot |
 |---------|------|--------------|
-| `AuthorizePayment` (`orderId`, `amount`, `currency`) | Creates the payment and asks the provider to authorize it, or declines it if the amount exceeds `payments.authorization-limit` (default 10000.00) | A payment for the order already exists, or the order was voided before it had one: nothing changes |
+| `AuthorizePayment` (`orderId`, `amount`, `currency`) | Creates the payment and asks the provider to authorize it, or declines it if the amount exceeds [the limit of its currency](#authorization-limits), or the currency has none | A payment for the order already exists, or the order was voided before it had one: nothing changes |
 | `SettlePayment` (`orderId`) | Asks the provider to settle an `AUTHORIZED` payment | Already `SETTLED`: nothing changes, and `PaymentSettled` is sent again. Any other state: `PaymentSettlementRejected` |
 | `VoidPayment` (`orderId`) | Voids a `CREATED` or `AUTHORIZED` payment, at the provider too if it may know of it | Already `VOIDED` or `DECLINED`: nothing changes, and `PaymentVoided` is sent again (with a `reason` for a declined payment). No payment: the order is remembered as voided and `PaymentVoided` is sent, with a `reason`. `SETTLED` or `REFUNDED`: `PaymentVoidRejected` |
 | `RefundPayment` (`orderId`) | Asks the provider to give back the whole amount of a `SETTLED` payment | Already `REFUNDED`: nothing changes, and `PaymentRefunded` is sent again. Any other state, also while the settlement has no answer yet: `PaymentRefundRejected` |
@@ -455,8 +468,9 @@ Docker must be running: integration tests start a PostgreSQL 16 container with T
 | `ProviderFailureTest` | Full context, real PostgreSQL, the provider simulator over HTTP | A lost answer, a process that dies after the call, a provider that is down, refusals, voids and refunds that cross an unanswered call, concurrent refunds, concurrent workers, a call without an answer that holds up nobody, the limit on open calls |
 | `PaymentServiceTest` | Full context, real PostgreSQL | Authorize, settle and error paths |
 | `PaymentLifecycleTest` | Persistence slice, real PostgreSQL | Every allowed transition of the state machine and every refused one, with the event each records |
+| `PaymentPropertiesTest` | Configuration only | The shipped authorization limits, changing and adding one with an environment variable, and no start with limits that cannot be right |
 | `PaymentCommandParserTest` | Unit | What is accepted and rejected, including an unknown command type, an amount the column would round, and fields a later sender adds |
-| `PaymentCommandHandlerTest` | Full context, real PostgreSQL | Authorize, decline at and over the limit, settle, void, refund, every rejection, redelivery, a different command for the same order, 20 concurrent deliveries, and a failure after the claim releasing the command |
+| `PaymentCommandHandlerTest` | Full context, real PostgreSQL | Authorize, decline over the limit of each currency and in a currency without one, settle, void, refund, every rejection, redelivery, a different command for the same order, 20 concurrent deliveries, and a failure after the claim releasing the command |
 | `PaymentCommandConsumerTest` | Real PostgreSQL and a real Redpanda broker | Commands in, events out: authorize then settle, void, decline with its reason, a redelivered command producing no more events, and malformed or unknown commands dead-lettered while later ones still run |
 | `PaymentEventRecordingTest` | Full HTTP, real PostgreSQL | One event per transition and none for replays, parallel duplicates or rejected requests; refuses to write outside a transaction |
 | `PaymentEventAtomicityTest` | Full context, real PostgreSQL | When the event cannot be written, the payment is not persisted either, and the command can be delivered again |

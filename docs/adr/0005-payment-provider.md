@@ -41,6 +41,11 @@ refunded. While a capture has no answer nobody knows whether there is money to g
 queued, and it can never overtake the capture. The payment stays `SETTLED` until the provider has answered, and also if it
 refuses. Who asked, and why, is written to `payment_refund_requests` together with the intent.
 
+**An amount over the limit of its currency is declined without asking.** The limit used to be one number, 10000, for every
+currency, which is little in yen and three times as much in Kuwaiti dinars. Now each currency has its own, in the configuration.
+**A currency without a limit is declined too:** nobody has said how much of it is too much, so no amount of it goes to the provider.
+It is an ordinary decline and not an error, so the saga hears of it and rejects the order with the reason, before any stock is held.
+
 **HTTP requests wait, but not for ever.** Authorize, settle and refund call the provider inline and answer `200`. If there is no
 answer the response is `202` with the payment as it was, and the worker carries on. A retry with the same key reports
 the outcome.
@@ -61,8 +66,15 @@ the outcome.
 - **The provider here is a simulator** (`services/provider-simulator`). It moves no money and forgets everything,
   idempotency keys included, when it restarts. It must never be deployed as if it were a provider.
 
+- **A new currency needs a limit before its first order.** Setting a price in a currency without one is not refused, because the
+  order service does not know the limits; its orders are rejected.
+- **The limits do not follow exchange rates.** They are round numbers that somebody has to look at again.
+
 ## Alternatives considered
 
+- **One limit, converted at the day's rate.** One number to decide, but it needs a source of rates, and an answer for when there is
+  none.
+- **A default limit for the currencies without one.** It is the same mistake again: no number fits every currency.
 - **Calling the provider inside the transaction.** Simplest, and wrong: a rollback after the call forgets money that
   moved, and a slow provider exhausts the connection pool.
 - **Publishing the intent to Kafka and calling from a consumer.** Works, but blocks a partition while one payment is
