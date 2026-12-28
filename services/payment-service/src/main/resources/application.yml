@@ -1,4 +1,7 @@
 spring:
+  application:
+    # Also the name of the service in traces.
+    name: payment-service
   datasource:
     url: jdbc:postgresql://localhost:5432/payments
     username: payments_user
@@ -11,6 +14,11 @@ spring:
       hibernate:
         format_sql: true
     open-in-view: false
+  task:
+    scheduling:
+      pool:
+        # The default is one thread, so a relay waiting for the broker would hold up every other scheduled task.
+        size: 4
   flyway:
     enabled: true
     locations: classpath:db/migration
@@ -23,8 +31,20 @@ spring:
       auto-offset-reset: earliest
       # Offsets are committed by the listener container after each record is handled.
       enable-auto-commit: false
+      # A crashed instance keeps its partitions until its session runs out. The default, 45 s, is longer than the
+      # saga waits for an answer, so a crash cancelled orders that a restart would have finished.
+      heartbeat-interval: 3s
+      properties:
+        session.timeout.ms: 10000
+        # A consumer that starts before its topic exists looks for it again this often. The default is 5 minutes, in which
+        # the first orders of a new broker timed out.
+        metadata.max.age.ms: 10000
     listener:
       ack-mode: record
+      # Partitions handled at the same time.
+      concurrency: 3
+      # Handling a message continues the trace in its header, and is timed as spring_kafka_listener_seconds.
+      observation-enabled: true
     producer:
       # Every in-sync replica must acknowledge, and the idempotent producer removes duplicates
       # caused by its own internal retries.
@@ -39,11 +59,24 @@ spring:
         delivery.timeout.ms: 10000
 
 payments:
-  # The largest amount an AuthorizePayment command can authorize; a larger one is declined.
+  # The largest amount that can be authorized, by command or over HTTP; a larger one is declined.
   # Quoted on purpose: unquoted, YAML reads 10000.00 as a float and the trailing zero is lost.
   authorization-limit: "10000.00"
   commands:
     topic: payment.commands
+  # The payment provider; in development, services/provider-simulator. An unanswered call is made again, with the
+  # same idempotency key, until there is an answer.
+  provider:
+    base-url: http://localhost:8090
+    connect-timeout: 1s
+    read-timeout: 4s
+    # Longer than one call can take: when it ends, another worker may repeat the call.
+    lease: 15s
+    max-backoff: 30s
+    # Per instance. With a provider that takes 300 ms, 32 calls at a time are about 100 operations a second.
+    max-concurrent-calls: 32
+    worker:
+      poll-interval: 200ms
 
 # Applied commands are recorded so each is applied exactly once (see the messaging library).
 messaging:

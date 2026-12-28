@@ -19,11 +19,16 @@
     <description>Event-driven payment pipeline: outbox, idempotent consumers, sagas</description>
 
     <modules>
+        <module>libs/observability</module>
         <module>libs/messaging</module>
+        <module>libs/http-security</module>
+        <module>services/provider-simulator</module>
         <module>services/payment-service</module>
         <module>services/ledger-service</module>
         <module>services/inventory-service</module>
         <module>services/order-service</module>
+        <module>tools/reconciliation</module>
+        <module>tests/system</module>
     </modules>
 
     <properties>

@@ -6,7 +6,7 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
 import java.math.BigDecimal;
 
 /**
- * @param authorizationLimit the largest amount an AuthorizePayment command can authorize; a larger one is
+ * @param authorizationLimit the largest amount that can be authorized, by command or over HTTP; a larger one is
  *                           declined. It stands in for a real risk decision and gives the order saga a failure
  *                           to compensate for, without a second system.
  */

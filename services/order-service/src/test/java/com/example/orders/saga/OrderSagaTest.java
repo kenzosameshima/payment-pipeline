@@ -1,5 +1,6 @@
 package com.example.orders.saga;
 
+import com.example.httpsecurity.Caller;
 import com.example.messaging.outbox.OutboxWriter;
 import com.example.orders.api.CreateOrderRequest;
 import com.example.orders.api.CreateOrderRequest.ItemRequest;
@@ -10,7 +11,11 @@ import com.example.orders.order.OrderStatus;
 import com.example.orders.saga.OrderSaga.Outcome;
 import com.example.orders.support.Events;
 import com.example.orders.support.PostgresTestConfig;
+import com.example.orders.support.Prices;
 import com.jayway.jsonpath.JsonPath;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -21,7 +26,9 @@ import org.springframework.test.util.AopTestUtils;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
@@ -61,8 +68,17 @@ class OrderSagaTest {
     @Autowired
     private JdbcTemplate jdbc;
 
+    @Autowired
+    private MeterRegistry meters;
+
     @MockitoSpyBean
     private OutboxWriter outbox;
+
+    @BeforeEach
+    void setPrices() {
+        Prices.set(jdbc, "WIDGET-1", "USD", "50.25");
+        Prices.set(jdbc, "GADGET-9", "USD", "25");
+    }
 
     // ---- the happy path ------------------------------------------------------------------------------------------
 
@@ -83,12 +99,30 @@ class OrderSagaTest {
         assertThat(order(orderId).status()).isEqualTo(OrderStatus.AWAITING_SETTLEMENT);
         assertThat(commands(orderId)).containsExactly("AuthorizePayment", "ReserveStock", "SettlePayment");
 
-        assertThat(saga.on(Events.paymentSettled(orderId))).isEqualTo(Outcome.APPLIED);
+        assertThat(saga.on(Events.paymentSettled(orderId, order(orderId).paymentId()))).isEqualTo(Outcome.APPLIED);
         Order done = order(orderId);
         assertThat(done.status()).isEqualTo(OrderStatus.CONFIRMED);
         assertThat(done.deadlineAt()).as("nothing is being waited for").isNull();
         assertThat(done.failureReason()).isNull();
         assertThat(commands(orderId)).as("no compensation on the happy path").containsExactly("AuthorizePayment", "ReserveStock", "SettlePayment");
+    }
+
+    @Test
+    void measuresHowLongACustomerWaitedForAConfirmedOrder() {
+        Timer waits = meters.timer("orders.confirmation");
+        long before = waits.count();
+        UUID confirmed = placed();
+        jdbc.update("UPDATE orders SET created_at = created_at - interval '90 seconds' WHERE id = ?", confirmed);
+        saga.on(Events.paymentAuthorized(confirmed, UUID.randomUUID()));
+        saga.on(Events.stockReserved(confirmed));
+        assertThat(waits.count()).as("not confirmed yet").isEqualTo(before);
+
+        saga.on(Events.paymentSettled(confirmed, order(confirmed).paymentId()));
+        UUID declined = placed();
+        saga.on(Events.paymentDeclined(declined, "card refused"));
+
+        assertThat(waits.count()).as("the declined order does not count").isEqualTo(before + 1);
+        assertThat(waits.max(TimeUnit.SECONDS)).isBetween(90.0, 120.0);
     }
 
     @Test
@@ -185,6 +219,113 @@ class OrderSagaTest {
         assertThat(stuck.voidPaymentPending()).as("the payment is still not voided").isTrue();
     }
 
+    // ---- what is known about the money ----------------------------------------------------------------------------
+
+    @Test
+    void aVoidRefusedBecauseThePaymentIsSettledSaysTheMoneyWasTaken() {
+        UUID orderId = undoingPaymentAndStock();
+        assertThat(order(orderId).paymentTaken()).as("nobody has said so").isFalse();
+
+        saga.on(Events.paymentVoidRejected(orderId, "SETTLED", "no"));
+
+        assertThat(order(orderId).paymentTaken()).isTrue();
+        assertThat(order(orderId).failureReason()).contains("must be refunded");
+    }
+
+    /** The reason is for people; only the status says how the payment stands. */
+    @Test
+    void aVoidRefusedForAnythingElseDoesNotSayTheMoneyWasTaken() {
+        for (String status : Arrays.asList("AUTHORIZED", "SOMETHING_NEW", null)) {
+            UUID orderId = undoingPaymentAndStock();
+
+            saga.on(Events.paymentVoidRejected(orderId, status, "Refused by the provider, it is not SETTLED"));
+
+            assertThat(order(orderId).status()).as(status).isEqualTo(OrderStatus.NEEDS_ATTENTION);
+            assertThat(order(orderId).paymentTaken()).as(status).isFalse();
+            assertThat(order(orderId).failureReason()).contains("could not be voided").doesNotContain("must be refunded");
+        }
+    }
+
+    @Test
+    void aSettlementThatArrivesWhileTheOrderIsBeingUndoneIsRememberedAndDoesNotConfirmIt() {
+        UUID orderId = undoingPaymentAndStock();
+        UUID paymentId = order(orderId).paymentId();
+
+        assertThat(saga.on(Events.paymentSettled(orderId, paymentId))).isEqualTo(Outcome.APPLIED);
+
+        assertThat(order(orderId).status()).isEqualTo(OrderStatus.CANCELLING);
+        assertThat(order(orderId).paymentTaken()).isTrue();
+        assertThat(saga.on(Events.paymentSettled(orderId, paymentId))).as("nothing new").isEqualTo(Outcome.IGNORED_STALE);
+    }
+
+    /** The payment service never says both. If it does, the customer may be charged, so the order must not end quietly. */
+    @Test
+    void anOrderWhosePaymentIsSaidToBeBothSettledAndVoidedIsNotCancelled() {
+        for (boolean settledFirst : new boolean[]{true, false}) {
+            UUID orderId = undoingPaymentAndStock();
+            SagaEvent settled = Events.paymentSettled(orderId, order(orderId).paymentId());
+
+            saga.on(settledFirst ? settled : Events.paymentVoided(orderId));
+            saga.on(settledFirst ? Events.paymentVoided(orderId) : settled);
+            saga.on(Events.stockReleased(orderId));
+
+            assertThat(order(orderId).status()).isEqualTo(OrderStatus.CANCELLING);
+            assertThat(order(orderId).paymentTaken()).isTrue();
+            assertThat(order(orderId).voidPaymentPending()).isTrue();
+        }
+    }
+
+    @Test
+    void aSettlementOfAnotherPaymentWhileTheOrderIsBeingUndoneNeedsAPerson() {
+        UUID orderId = undoingPaymentAndStock();
+        SagaEvent wrong = Events.paymentSettled(orderId, UUID.randomUUID());
+
+        assertThat(saga.on(wrong)).isEqualTo(Outcome.APPLIED);
+
+        assertThat(order(orderId).status()).isEqualTo(OrderStatus.NEEDS_ATTENTION);
+        assertThat(order(orderId).paymentTaken()).isTrue();
+        assertThat(order(orderId).failureReason()).contains("could not be settled").contains(wrong.paymentId().toString());
+    }
+
+    // ---- the payment has to be the order's ---------------------------------------------------------------------------
+
+    @Test
+    void anAuthorizationForAnotherAmountOrCurrencyIsVoidedInsteadOfAccepted() {
+        for (SagaEvent wrong : List.of(
+                Events.paymentAuthorized(placed(), UUID.randomUUID(), new BigDecimal("0.0100"), "USD"),
+                Events.paymentAuthorized(placed(), UUID.randomUUID(), new BigDecimal("125.5000"), "JPY"))) {
+
+            assertThat(saga.on(wrong)).isEqualTo(Outcome.APPLIED);
+
+            Order cancelling = order(wrong.orderId());
+            assertThat(cancelling.status()).isEqualTo(OrderStatus.CANCELLING);
+            assertThat(cancelling.failureReason()).contains(wrong.amount().toPlainString()).contains("125.5000 USD");
+            assertThat(commands(wrong.orderId())).containsExactly("AuthorizePayment", "VoidPayment");
+        }
+    }
+
+    @Test
+    void aSettlementOfAnotherPaymentOrAmountNeedsAPersonInsteadOfConfirmingTheOrder() {
+        for (boolean otherPayment : new boolean[]{true, false}) {
+            UUID orderId = placed();
+            UUID paymentId = UUID.randomUUID();
+            saga.on(Events.paymentAuthorized(orderId, paymentId));
+            saga.on(Events.stockReserved(orderId));
+            SagaEvent wrong = otherPayment
+                    ? Events.paymentSettled(orderId, UUID.randomUUID())
+                    : Events.paymentSettled(orderId, paymentId, new BigDecimal("0.0100"), "USD");
+
+            assertThat(saga.on(wrong)).isEqualTo(Outcome.APPLIED);
+            assertThat(order(orderId).status()).isEqualTo(OrderStatus.NEEDS_ATTENTION);
+            assertThat(order(orderId).failureReason()).contains(wrong.paymentId().toString()).contains(wrong.amount().toPlainString());
+
+            assertThat(saga.on(otherPayment ? Events.paymentSettled(orderId, UUID.randomUUID()) : Events.paymentSettled(orderId, paymentId, new BigDecimal("0.0100"), "USD")))
+                    .as("nor does the same answer again").isEqualTo(Outcome.IGNORED_STALE);
+            saga.on(Events.paymentSettled(orderId, paymentId));
+            assertThat(order(orderId).status()).as("the right one does").isEqualTo(OrderStatus.CONFIRMED);
+        }
+    }
+
     // ---- exactly once, and events that do not fit ------------------------------------------------------------------
 
     @Test
@@ -216,7 +357,7 @@ class OrderSagaTest {
         UUID orderId = placed();
 
         assertThat(saga.on(Events.stockReserved(orderId))).as("still waiting for the payment").isEqualTo(Outcome.IGNORED_STALE);
-        assertThat(saga.on(Events.paymentSettled(orderId))).isEqualTo(Outcome.IGNORED_STALE);
+        assertThat(saga.on(Events.paymentSettled(orderId, order(orderId).paymentId()))).isEqualTo(Outcome.IGNORED_STALE);
         assertThat(saga.on(Events.paymentVoided(orderId))).as("nothing is being undone").isEqualTo(Outcome.IGNORED_STALE);
 
         assertThat(order(orderId).status()).isEqualTo(OrderStatus.AWAITING_PAYMENT);
@@ -297,7 +438,16 @@ class OrderSagaTest {
     private UUID placed() {
         CreateOrderRequest request = new CreateOrderRequest(
                 List.of(new ItemRequest("WIDGET-1", 2), new ItemRequest("GADGET-9", 1)), new BigDecimal("125.50"), "USD");
-        return orders.place(request, "key-" + UUID.randomUUID()).id();
+        return orders.place(new Caller("alice", Set.of()), request, "key-" + UUID.randomUUID()).id();
+    }
+
+    /** A refused settlement: both the payment and the stock are being undone. */
+    private UUID undoingPaymentAndStock() {
+        UUID orderId = placed();
+        saga.on(Events.paymentAuthorized(orderId, UUID.randomUUID()));
+        saga.on(Events.stockReserved(orderId));
+        saga.on(Events.paymentSettlementRejected(orderId, "refused"));
+        return orderId;
     }
 
     private Order order(UUID id) {

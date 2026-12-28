@@ -1,10 +1,12 @@
 package com.example.orders.saga;
 
+import com.example.httpsecurity.test.TestTokens;
 import com.example.orders.order.OrderStatus;
 import com.example.orders.support.Events;
 import com.example.orders.support.KafkaTestSupport;
 import com.example.orders.support.ParticipantSimulator;
 import com.example.orders.support.PostgresTestConfig;
+import com.example.orders.support.Prices;
 import com.example.orders.support.RedpandaTestConfig;
 import com.jayway.jsonpath.JsonPath;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -58,8 +60,8 @@ class OrderSagaKafkaTest {
     private static final String ORDER = """
             {"items":[{"sku":"WIDGET-1","quantity":2},{"sku":"GADGET-9","quantity":1}],"amount":"125.5","currency":"USD"}""";
 
-    @Autowired
     private TestRestTemplate http;
+    private TestRestTemplate operator;
 
     @Autowired
     private KafkaTemplate<String, String> kafka;
@@ -73,7 +75,19 @@ class OrderSagaKafkaTest {
     @Autowired
     private MeterRegistry meters;
 
+    @BeforeEach
+    void setPrices() {
+        Prices.set(jdbc, "WIDGET-1", "USD", "50.25");
+        Prices.set(jdbc, "GADGET-9", "USD", "25");
+    }
+
     private ParticipantSimulator participants;
+
+    @Autowired
+    void callAsACustomer(TestRestTemplate anonymous) {
+        http = TestTokens.as(anonymous, "alice", "orders:write", "orders:read");
+        operator = TestTokens.as(anonymous, "olga", "orders:operate");
+    }
 
     @BeforeEach
     void startParticipants() throws Exception {
@@ -99,6 +113,21 @@ class OrderSagaKafkaTest {
         assertThat(JsonPath.<String>read(read.getBody(), "$.status")).isEqualTo("CONFIRMED");
         assertThat(JsonPath.<String>read(read.getBody(), "$.paymentId")).as("the payment the saga paid with").isNotNull();
         assertThat(JsonPath.<String>read(read.getBody(), "$.failureReason")).isNull();
+    }
+
+    @Test
+    void aConfirmedOrderIsRefundedAndItsStockGivenBack() {
+        UUID orderId = idOf(place());
+        awaitStatus(orderId, OrderStatus.CONFIRMED);
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+
+        assertThat(operator.postForEntity("/api/v1/orders/" + orderId + "/refund", new HttpEntity<>("{\"note\":\"returned\"}", headers), String.class)
+                .getStatusCode().value()).isEqualTo(200);
+        awaitStatus(orderId, OrderStatus.CANCELLED);
+
+        assertThat(participants.commandsFor(orderId)).startsWith("AuthorizePayment", "ReserveStock", "SettlePayment")
+                .hasSize(5).contains("RefundPayment", "ReleaseStock");
     }
 
     // ---- failures that are answered ------------------------------------------------------------------------------
@@ -188,7 +217,7 @@ class OrderSagaKafkaTest {
 
         // The settlement had happened after all; the answer was only slow.
         kafka.send("payment.events", UUID.randomUUID().toString(),
-                Events.paymentEventJson(UUID.randomUUID(), "PaymentSettled", orderId, UUID.randomUUID(), null)).get(10, TimeUnit.SECONDS);
+                Events.paymentEventJson(UUID.randomUUID(), "PaymentSettled", orderId, paymentIdOf(orderId), null)).get(10, TimeUnit.SECONDS);
 
         awaitStatus(orderId, OrderStatus.CONFIRMED);
         assertThat(failureReason(orderId)).isNull();
@@ -213,8 +242,7 @@ class OrderSagaKafkaTest {
     void eventsThatAreNotAboutOrdersAreSkippedAndMalformedOnesAreDeadLettered() throws Exception {
         double skippedBefore = outcome("not_for_saga");
         UUID paymentMadeOverHttp = UUID.randomUUID();
-        String notAnOrder = Events.paymentEventJson(UUID.randomUUID(), "PaymentSettled", UUID.randomUUID(), paymentMadeOverHttp, null)
-                .replaceFirst("\"merchantReference\":\"[^\"]+\"", "\"merchantReference\":\"ORDER-1001\"");
+        String notAnOrder = Events.httpPaymentEventJson(UUID.randomUUID(), "PaymentSettled", "ORDER-1001", paymentMadeOverHttp);
         String poisonKey = "malformed-" + UUID.randomUUID();
 
         kafka.send("payment.events", paymentMadeOverHttp.toString(), notAnOrder).get(10, TimeUnit.SECONDS);
@@ -243,6 +271,11 @@ class OrderSagaKafkaTest {
 
     private static UUID idOf(ResponseEntity<String> response) {
         return UUID.fromString(JsonPath.read(response.getBody(), "$.id"));
+    }
+
+    private UUID paymentIdOf(UUID orderId) {
+        String order = http.getForObject("/api/v1/orders/" + orderId, String.class);
+        return UUID.fromString(JsonPath.read(order, "$.paymentId"));
     }
 
     private void awaitStatus(UUID orderId, OrderStatus expected) {

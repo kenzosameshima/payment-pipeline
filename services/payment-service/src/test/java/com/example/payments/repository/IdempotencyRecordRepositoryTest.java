@@ -38,7 +38,8 @@ class IdempotencyRecordRepositoryTest {
         Payment payment = persistPayment();
 
         IdempotencyRecord record = new IdempotencyRecord();
-        record.setOperation(IdempotencyOperation.CREATE_PAYMENT);
+        record.setCaller("alice");
+        record.setOperation(IdempotencyOperation.SETTLE_PAYMENT);
         record.setIdempotencyKey("idem-a");
         record.setStatus(IdempotencyRecordStatus.COMPLETED);
         record.setPaymentId(payment.getId());
@@ -48,17 +49,18 @@ class IdempotencyRecordRepositoryTest {
         idempotencyRecordRepository.saveAndFlush(record);
 
         Optional<IdempotencyRecord> loaded = idempotencyRecordRepository
-                .findByOperationAndIdempotencyKey(IdempotencyOperation.CREATE_PAYMENT, "idem-a");
+                .findByCallerAndOperationAndIdempotencyKey("alice", IdempotencyOperation.SETTLE_PAYMENT, "idem-a");
 
         assertTrue(loaded.isPresent());
         assertEquals(payment.getId(), loaded.get().getPaymentId());
     }
 
     @Test
-    void shouldEnforceUniqueOperationAndIdempotencyKey() {
+    void shouldEnforceUniqueKeyPerCallerAndOperation() {
         Payment payment = persistPayment();
 
         IdempotencyRecord first = new IdempotencyRecord();
+        first.setCaller("alice");
         first.setOperation(IdempotencyOperation.AUTHORIZE_PAYMENT);
         first.setIdempotencyKey("idem-duplicate");
         first.setStatus(IdempotencyRecordStatus.PROCESSING);
@@ -67,6 +69,7 @@ class IdempotencyRecordRepositoryTest {
         first.setUpdatedAt(OffsetDateTime.now());
 
         IdempotencyRecord second = new IdempotencyRecord();
+        second.setCaller("alice");
         second.setOperation(IdempotencyOperation.AUTHORIZE_PAYMENT);
         second.setIdempotencyKey("idem-duplicate");
         second.setStatus(IdempotencyRecordStatus.COMPLETED);

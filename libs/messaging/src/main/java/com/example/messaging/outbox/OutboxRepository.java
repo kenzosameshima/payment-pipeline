@@ -19,16 +19,24 @@ public class OutboxRepository {
         this.jdbc = jdbc;
     }
 
-    public void insert(UUID eventId, UUID key, String topic, String eventType, String payload, OffsetDateTime createdAt) {
+    /**
+     * @param traceparent the trace the event is written in. If it is null, the event continues the trace of the last one with
+     *                    its key: what a scheduled job decides about an order belongs to that order's trace.
+     */
+    public void insert(UUID eventId, UUID key, String topic, String eventType, String payload, String traceparent, OffsetDateTime createdAt) {
         jdbc.sql("""
-                        INSERT INTO outbox_events (event_id, aggregate_id, topic, event_type, payload, created_at)
-                        VALUES (:eventId, :key, :topic, :eventType, :payload, :createdAt)
+                        INSERT INTO outbox_events (event_id, aggregate_id, topic, event_type, payload, traceparent, created_at)
+                        VALUES (:eventId, :key, :topic, :eventType, :payload,
+                                COALESCE(CAST(:traceparent AS VARCHAR),
+                                         (SELECT traceparent FROM outbox_events WHERE aggregate_id = :key ORDER BY id DESC LIMIT 1)),
+                                :createdAt)
                         """)
                 .param("eventId", eventId)
                 .param("key", key)
                 .param("topic", topic)
                 .param("eventType", eventType)
                 .param("payload", payload)
+                .param("traceparent", traceparent)
                 .param("createdAt", createdAt)
                 .update();
     }
@@ -36,7 +44,7 @@ public class OutboxRepository {
     /** Oldest first: the relay forwards events in the order they were written. */
     public List<OutboxRecord> findUnpublished(int limit) {
         return jdbc.sql("""
-                        SELECT id, event_id, aggregate_id, topic, event_type, payload, created_at
+                        SELECT id, event_id, aggregate_id, topic, event_type, payload, traceparent, created_at
                         FROM outbox_events
                         WHERE published_at IS NULL
                         ORDER BY id
@@ -50,14 +58,16 @@ public class OutboxRepository {
                         rs.getString("topic"),
                         rs.getString("event_type"),
                         rs.getString("payload"),
+                        rs.getString("traceparent"),
                         rs.getObject("created_at", OffsetDateTime.class)))
                 .list();
     }
 
-    public void markPublished(long id, OffsetDateTime publishedAt) {
-        jdbc.sql("UPDATE outbox_events SET published_at = :publishedAt WHERE id = :id")
+    /** @param ids at least one */
+    public void markPublished(List<Long> ids, OffsetDateTime publishedAt) {
+        jdbc.sql("UPDATE outbox_events SET published_at = :publishedAt WHERE id IN (:ids)")
                 .param("publishedAt", publishedAt)
-                .param("id", id)
+                .param("ids", ids)
                 .update();
     }
 

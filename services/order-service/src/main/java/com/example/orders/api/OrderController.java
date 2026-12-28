@@ -1,5 +1,6 @@
 package com.example.orders.api;
 
+import com.example.httpsecurity.Caller;
 import com.example.orders.order.OrderService;
 import com.example.orders.order.OrderStatus;
 import jakarta.validation.Valid;
@@ -36,21 +37,21 @@ public class OrderController {
     /**
      * Places an order. The answer is 202 Accepted: the order is taken and its saga has started, but it is not
      * confirmed yet; poll {@code GET /api/v1/orders/{id}} for its status. Retrying with the same Idempotency-Key and
-     * the same body returns the same order.
+     * the same body returns the same order. The order belongs to the caller.
      */
     @PostMapping
-    public ResponseEntity<OrderResponse> place(@Valid @RequestBody CreateOrderRequest request,
+    public ResponseEntity<OrderResponse> place(Caller caller, @Valid @RequestBody CreateOrderRequest request,
                                                @RequestHeader("Idempotency-Key") @NotBlank @Size(max = 128) String idempotencyKey) {
-        OrderResponse order = orders.place(request, idempotencyKey);
+        OrderResponse order = orders.place(caller, request, idempotencyKey);
         return ResponseEntity.accepted().location(URI.create("/api/v1/orders/" + order.id())).body(order);
     }
 
     @GetMapping("/{id}")
-    public OrderResponse get(@PathVariable UUID id) {
-        return orders.get(id);
+    public OrderResponse get(Caller caller, @PathVariable UUID id) {
+        return orders.get(caller, id);
     }
 
-    /** The most recent orders in a status, for example {@code ?status=NEEDS_ATTENTION} to find what needs a person. */
+    /** The most recent orders in a status, whoever placed them, for example {@code ?status=NEEDS_ATTENTION} to find what needs a person. */
     @GetMapping
     public List<OrderResponse> list(@RequestParam OrderStatus status, @RequestParam(defaultValue = "50") @Min(1) @Max(200) int limit) {
         return orders.listByStatus(status, limit);

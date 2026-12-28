@@ -72,6 +72,8 @@ class PaymentCommandConsumerTest {
         UUID orderId = UUID.randomUUID();
 
         send(Commands.authorize(orderId, "40", "EUR"));
+        // A void that overtakes the call to the provider cancels it, and then there is no authorization to see.
+        eventsFor(orderId, 2, Duration.ZERO);
         send(Commands.voidPayment(orderId));
 
         assertThat(types(eventsFor(orderId, 3, Duration.ZERO)))
@@ -127,14 +129,14 @@ class PaymentCommandConsumerTest {
     @Test
     void anUnknownCommandTypeIsDeadLetteredNotSilentlyDropped() throws Exception {
         UUID orderId = UUID.randomUUID();
-        String body = "{\"commandId\":\"" + UUID.randomUUID() + "\",\"commandType\":\"RefundPayment\",\"orderId\":\"" + orderId + "\"}";
+        String body = "{\"commandId\":\"" + UUID.randomUUID() + "\",\"commandType\":\"FreezePayment\",\"orderId\":\"" + orderId + "\"}";
 
         kafka.send(COMMANDS, orderId.toString(), body).get(10, TimeUnit.SECONDS);
 
         List<ConsumerRecord<String, String>> deadLetters = KafkaTestSupport.read(redpanda.getBootstrapServers(),
                 COMMANDS + ".DLT", record -> orderId.toString().equals(record.key()), 1, Duration.ofSeconds(30), Duration.ofSeconds(1));
         assertThat(deadLetters).hasSize(1);
-        assertThat(KafkaTestSupport.header(deadLetters.get(0), "kafka_dlt-exception-stacktrace")).contains("Unknown command type 'RefundPayment'");
+        assertThat(KafkaTestSupport.header(deadLetters.get(0), "kafka_dlt-exception-stacktrace")).contains("Unknown command type 'FreezePayment'");
     }
 
     private void send(PaymentCommand command) throws Exception {

@@ -1,0 +1,13 @@
+<configuration>
+    <appender name="console" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder>
+            <pattern>%d{HH:mm:ss.SSS} %-5level %logger{0} - %msg%n</pattern>
+        </encoder>
+    </appender>
+    <!-- The clients complain, rightly, for as long as a test keeps the broker down. -->
+    <logger name="org.apache.kafka" level="ERROR"/>
+    <root level="WARN">
+        <appender-ref ref="console"/>
+    </root>
+    <logger name="com.example" level="INFO"/>
+</configuration>

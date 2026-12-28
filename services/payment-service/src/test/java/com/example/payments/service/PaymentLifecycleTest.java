@@ -2,7 +2,9 @@ package com.example.payments.service;
 
 import com.example.messaging.outbox.OutboxRepository;
 import com.example.messaging.outbox.OutboxWriter;
+import com.example.observability.ObservabilityAutoConfiguration;
 import com.example.payments.config.JacksonConfig;
+import com.example.payments.config.PaymentConfig;
 import com.example.payments.domain.Payment;
 import com.example.payments.domain.PaymentStatus;
 import com.example.payments.events.PaymentEvents;
@@ -20,6 +22,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -32,8 +35,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @Import({PostgresTestConfig.class, PaymentLifecycle.class, PaymentMetrics.class, SimpleMeterRegistry.class,
-        PaymentEvents.class, OutboxWriter.class, OutboxRepository.class, JacksonConfig.class})
-@ImportAutoConfiguration(JdbcClientAutoConfiguration.class)
+        PaymentEvents.class, OutboxWriter.class, OutboxRepository.class, JacksonConfig.class, PaymentConfig.class})
+@ImportAutoConfiguration({JdbcClientAutoConfiguration.class, ObservabilityAutoConfiguration.class})
 class PaymentLifecycleTest {
 
     @Autowired
@@ -92,10 +95,26 @@ class PaymentLifecycleTest {
     }
 
     @Test
+    void refundsASettledPaymentAndNoOther() {
+        Payment payment = lifecycle.refund(lifecycle.settle(authorized()));
+
+        assertThat(payment.getStatus()).isEqualTo(PaymentStatus.REFUNDED);
+        assertThat(payment.getRefundedAt()).isNotNull();
+        assertThat(payment.getSettledAt()).as("it was settled all the same").isNotNull();
+        assertThat(events(payment)).containsExactly("PaymentCreated", "PaymentAuthorized", "PaymentSettled", "PaymentRefunded");
+
+        for (Payment other : List.of(created(), authorized(), lifecycle.decline(created(), "no"), lifecycle.voidPayment(created()), payment)) {
+            assertThatThrownBy(() -> lifecycle.refund(other)).isInstanceOf(InvalidPaymentStateException.class)
+                    .hasMessage("Only SETTLED payments can be refunded");
+        }
+    }
+
+    @Test
     void refusesEveryTransitionTheStateMachineDoesNotAllow() {
         Payment settled = lifecycle.settle(authorized());
         Payment declined = lifecycle.decline(created(), "no");
         Payment voided = lifecycle.voidPayment(authorized());
+        Payment refunded = lifecycle.refund(lifecycle.settle(authorized()));
 
         assertThatThrownBy(() -> lifecycle.voidPayment(settled)).isInstanceOf(InvalidPaymentStateException.class)
                 .hasMessage("Only CREATED or AUTHORIZED payments can be voided");
@@ -109,6 +128,10 @@ class PaymentLifecycleTest {
         assertThatThrownBy(() -> lifecycle.settle(voided)).isInstanceOf(InvalidPaymentStateException.class);
         assertThatThrownBy(() -> lifecycle.authorize(voided)).isInstanceOf(InvalidPaymentStateException.class);
         assertThatThrownBy(() -> lifecycle.voidPayment(voided)).isInstanceOf(InvalidPaymentStateException.class);
+
+        assertThatThrownBy(() -> lifecycle.authorize(refunded)).isInstanceOf(InvalidPaymentStateException.class);
+        assertThatThrownBy(() -> lifecycle.settle(refunded)).isInstanceOf(InvalidPaymentStateException.class);
+        assertThatThrownBy(() -> lifecycle.voidPayment(refunded)).isInstanceOf(InvalidPaymentStateException.class);
     }
 
     @Test
@@ -129,7 +152,7 @@ class PaymentLifecycleTest {
     }
 
     private Payment created() {
-        return lifecycle.create("ORDER-" + java.util.UUID.randomUUID(), new BigDecimal("125.5"), "usd");
+        return lifecycle.createForOrder(UUID.randomUUID(), new BigDecimal("125.5"), "usd");
     }
 
     private Payment authorized() {

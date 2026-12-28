@@ -7,12 +7,19 @@ FROM maven:3.9.9-eclipse-temurin-21 AS builder
 WORKDIR /build
 # Maven needs the POM of every module the parent lists, even when only one is built.
 COPY pom.xml .
+COPY libs/observability/pom.xml libs/observability/pom.xml
 COPY libs/messaging/pom.xml libs/messaging/pom.xml
+COPY libs/http-security/pom.xml libs/http-security/pom.xml
+COPY services/provider-simulator/pom.xml services/provider-simulator/pom.xml
 COPY services/payment-service/pom.xml services/payment-service/pom.xml
 COPY services/ledger-service/pom.xml services/ledger-service/pom.xml
 COPY services/inventory-service/pom.xml services/inventory-service/pom.xml
 COPY services/order-service/pom.xml services/order-service/pom.xml
+COPY tools/reconciliation/pom.xml tools/reconciliation/pom.xml
+COPY tests/system/pom.xml tests/system/pom.xml
+COPY libs/observability/src libs/observability/src
 COPY libs/messaging/src libs/messaging/src
+COPY libs/http-security/src libs/http-security/src
 COPY services/order-service/src services/order-service/src
 # The Maven repository is a BuildKit cache mount: dependencies download once, and a slow or failed
 # download does not start over on the next build.

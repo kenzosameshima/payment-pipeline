@@ -18,12 +18,13 @@ import java.util.UUID;
  * The payment state machine, and nothing else:
  *
  * <pre>
- * CREATED --authorize--> AUTHORIZED --settle--> SETTLED
+ * CREATED --authorize--> AUTHORIZED --settle--> SETTLED --refund--> REFUNDED
  *    |                       |
  *    +--decline--> DECLINED  +--void--> VOIDED   (void is also allowed from CREATED)
  * </pre>
  *
- * Each transition changes the payment, counts it, and records its event in the outbox. All of that happens in
+ * A transition records what has happened: the provider's answer, or a decision made here. It never asks for anything.
+ * Each one changes the payment, counts it, and records its event in the outbox. All of that happens in
  * the caller's transaction, and the caller decides how a repeated request is made harmless: the HTTP API with
  * an idempotency key, the command consumer with the record of applied commands.
  */
@@ -32,7 +33,7 @@ public class PaymentLifecycle {
 
     /**
      * Scale of payments.amount (NUMERIC(19,4)). Holding the amount at the stored scale from the start
-     * makes the response to the original request identical to every replay, which is read back from
+     * writes it the same way in the first event as in the later ones, whose payment is read back from
      * the database. Callers validate that the amount has at most this many decimals, so this never rounds.
      */
     private static final int AMOUNT_SCALE = 4;
@@ -47,12 +48,14 @@ public class PaymentLifecycle {
         this.events = events;
     }
 
-    public Payment create(String merchantReference, BigDecimal amount, String currency) {
+    /** A payment for an order. Its merchant reference is the order id too, for whoever reads it; nothing looks it up by that. */
+    public Payment createForOrder(UUID orderId, BigDecimal amount, String currency) {
         OffsetDateTime now = MessagingTime.now();
 
         Payment payment = new Payment();
         payment.setId(UUID.randomUUID());
-        payment.setMerchantReference(merchantReference);
+        payment.setOrderId(orderId);
+        payment.setMerchantReference(orderId.toString());
         payment.setAmount(amount.setScale(AMOUNT_SCALE));
         payment.setCurrency(currency.toUpperCase(Locale.ROOT));
         payment.setStatus(PaymentStatus.CREATED);
@@ -64,7 +67,6 @@ public class PaymentLifecycle {
 
     public Payment authorize(Payment payment) {
         require(payment, "Only CREATED payments can be authorized", PaymentStatus.CREATED);
-
         OffsetDateTime now = MessagingTime.now();
         payment.setStatus(PaymentStatus.AUTHORIZED);
         payment.setAuthorizedAt(now);
@@ -103,6 +105,17 @@ public class PaymentLifecycle {
         payment.setUpdatedAt(now);
 
         return saveAndRecord(payment, PaymentStatus.VOIDED, PaymentEventType.PAYMENT_VOIDED, null);
+    }
+
+    public Payment refund(Payment payment) {
+        require(payment, "Only SETTLED payments can be refunded", PaymentStatus.SETTLED);
+
+        OffsetDateTime now = MessagingTime.now();
+        payment.setStatus(PaymentStatus.REFUNDED);
+        payment.setRefundedAt(now);
+        payment.setUpdatedAt(now);
+
+        return saveAndRecord(payment, PaymentStatus.REFUNDED, PaymentEventType.PAYMENT_REFUNDED, null);
     }
 
     private Payment saveAndRecord(Payment payment, PaymentStatus newStatus, PaymentEventType event, String reason) {

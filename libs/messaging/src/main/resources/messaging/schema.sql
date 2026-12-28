@@ -17,6 +17,9 @@ CREATE TABLE IF NOT EXISTS outbox_events (
     event_type VARCHAR(64) NOT NULL,
     -- Forwarded verbatim. The relay never queries inside it, so TEXT keeps the bytes exactly as written.
     payload TEXT NOT NULL,
+    -- The trace the event was written in, as a W3C traceparent, so that publishing and handling it are part of it. Null if
+    -- it was written in none.
+    traceparent VARCHAR(55),
     created_at TIMESTAMP WITH TIME ZONE NOT NULL,
     published_at TIMESTAMP WITH TIME ZONE,
     CONSTRAINT uq_outbox_event_id UNIQUE (event_id)

@@ -1,6 +1,5 @@
 package com.example.payments.support;
 
-import com.jayway.jsonpath.JsonPath;
 import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
@@ -18,13 +17,6 @@ public class PaymentApi {
         this.http = http;
     }
 
-    public ResponseEntity<String> create(String idempotencyKey, String merchantReference) {
-        return post("/api/v1/payments", idempotencyKey, Map.of(
-                "merchantReference", merchantReference,
-                "amount", "125.5",
-                "currency", "USD"));
-    }
-
     public ResponseEntity<String> authorize(String paymentId, String idempotencyKey) {
         return post("/api/v1/payments/" + paymentId + "/authorize", idempotencyKey,
                 Map.of("authorizationCode", "AUTH-001"));
@@ -35,8 +27,12 @@ public class PaymentApi {
                 Map.of("settlementReference", "SET-001"));
     }
 
-    public static String paymentIdOf(ResponseEntity<String> response) {
-        return JsonPath.read(response.getBody(), "$.paymentId");
+    public ResponseEntity<String> refund(String paymentId, String idempotencyKey) {
+        return refund(paymentId, idempotencyKey, "The customer sent it back");
+    }
+
+    public ResponseEntity<String> refund(String paymentId, String idempotencyKey, String reason) {
+        return post("/api/v1/payments/" + paymentId + "/refund", idempotencyKey, Map.of("reason", reason));
     }
 
     private ResponseEntity<String> post(String path, String idempotencyKey, Map<String, String> body) {

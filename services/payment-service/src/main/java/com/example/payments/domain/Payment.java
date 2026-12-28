@@ -22,6 +22,10 @@ public class Payment {
     @Column(name = "merchant_reference", nullable = false, length = 128)
     private String merchantReference;
 
+    /** The order this payment was made for; null for one made over HTTP, when callers could still do that. */
+    @Column(name = "order_id", unique = true, updatable = false)
+    private UUID orderId;
+
     @Column(nullable = false, precision = 19, scale = 4)
     private BigDecimal amount;
 
@@ -47,6 +51,9 @@ public class Payment {
     @Column(name = "voided_at")
     private OffsetDateTime voidedAt;
 
+    @Column(name = "refunded_at")
+    private OffsetDateTime refundedAt;
+
     @Column(name = "decline_reason", length = 255)
     private String declineReason;
 
@@ -68,6 +75,14 @@ public class Payment {
 
     public void setMerchantReference(String merchantReference) {
         this.merchantReference = merchantReference;
+    }
+
+    public UUID getOrderId() {
+        return orderId;
+    }
+
+    public void setOrderId(UUID orderId) {
+        this.orderId = orderId;
     }
 
     public BigDecimal getAmount() {
@@ -132,6 +147,14 @@ public class Payment {
 
     public void setVoidedAt(OffsetDateTime voidedAt) {
         this.voidedAt = voidedAt;
+    }
+
+    public OffsetDateTime getRefundedAt() {
+        return refundedAt;
+    }
+
+    public void setRefundedAt(OffsetDateTime refundedAt) {
+        this.refundedAt = refundedAt;
     }
 
     public String getDeclineReason() {

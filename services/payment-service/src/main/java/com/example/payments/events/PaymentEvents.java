@@ -3,6 +3,7 @@ package com.example.payments.events;
 import com.example.messaging.MessagingTime;
 import com.example.messaging.outbox.OutboxWriter;
 import com.example.payments.domain.Payment;
+import com.example.payments.domain.PaymentStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -43,6 +44,7 @@ public class PaymentEvents {
                 type.wireName(),
                 MessagingTime.now(),
                 payment.getId(),
+                payment.getOrderId(),
                 payment.getMerchantReference(),
                 payment.getAmount().toPlainString(),
                 payment.getCurrency(),
@@ -50,5 +52,14 @@ public class PaymentEvents {
                 reason);
 
         outbox.record(eventId, TOPIC, payment.getId(), type.wireName(), payload);
+    }
+
+    /** Says that an order's payment is void when there never was one, so there is no payment to describe or to key by. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void recordVoidWithoutPayment(UUID orderId) {
+        UUID eventId = UUID.randomUUID();
+        PaymentEventPayload payload = new PaymentEventPayload(eventId, PaymentEventType.PAYMENT_VOIDED.wireName(), MessagingTime.now(),
+                null, orderId, null, null, null, PaymentStatus.VOIDED.name(), "Nothing to void: there is no payment for the order");
+        outbox.record(eventId, TOPIC, orderId, PaymentEventType.PAYMENT_VOIDED.wireName(), payload);
     }
 }

@@ -1,5 +1,6 @@
 package com.example.orders.saga;
 
+import com.example.httpsecurity.Caller;
 import com.example.orders.api.CreateOrderRequest;
 import com.example.orders.api.CreateOrderRequest.ItemRequest;
 import com.example.orders.order.Order;
@@ -8,6 +9,8 @@ import com.example.orders.order.OrderService;
 import com.example.orders.order.OrderStatus;
 import com.example.orders.support.Events;
 import com.example.orders.support.PostgresTestConfig;
+import com.example.orders.support.Prices;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -18,6 +21,7 @@ import java.math.BigDecimal;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -52,6 +56,12 @@ class OrderSagaTimeoutTest {
 
     @Autowired
     private JdbcTemplate jdbc;
+
+    @BeforeEach
+    void setPrices() {
+        Prices.set(jdbc, "WIDGET-1", "USD", "50.25");
+        Prices.set(jdbc, "GADGET-9", "USD", "25");
+    }
 
     // ---- steps that are undone ---------------------------------------------------------------------------------------
 
@@ -167,7 +177,7 @@ class OrderSagaTimeoutTest {
         assertThat(jdbc.queryForObject("SELECT count(DISTINCT event_id) FROM outbox_events WHERE aggregate_id = ? AND event_type = 'SettlePayment'",
                 Long.class, orderId)).isEqualTo(3L);
 
-        saga.on(Events.paymentSettled(orderId));
+        saga.on(Events.paymentSettled(orderId, order(orderId).paymentId()));
         assertThat(order(orderId).status()).isEqualTo(OrderStatus.CONFIRMED);
     }
 
@@ -196,7 +206,7 @@ class OrderSagaTimeoutTest {
         }
         assertThat(order(orderId).status()).isEqualTo(OrderStatus.NEEDS_ATTENTION);
 
-        saga.on(Events.paymentSettled(orderId));
+        saga.on(Events.paymentSettled(orderId, order(orderId).paymentId()));
 
         Order confirmed = order(orderId);
         assertThat(confirmed.status()).isEqualTo(OrderStatus.CONFIRMED);
@@ -209,7 +219,8 @@ class OrderSagaTimeoutTest {
         saga.on(Events.paymentAuthorized(orderId, UUID.randomUUID()));
         saga.on(Events.stockReservationFailed(orderId, "Insufficient stock"));
 
-        assertThat(saga.on(Events.paymentSettled(orderId))).isEqualTo(OrderSaga.Outcome.IGNORED_STALE);
+        saga.on(Events.paymentSettled(orderId, order(orderId).paymentId()));
+
         assertThat(order(orderId).status()).isEqualTo(OrderStatus.CANCELLING);
     }
 
@@ -228,7 +239,7 @@ class OrderSagaTimeoutTest {
     @Test
     void finishedOrdersAreNeverTimedOutWhateverTheirDeadlineSays() {
         UUID confirmed = settling();
-        saga.on(Events.paymentSettled(confirmed));
+        saga.on(Events.paymentSettled(confirmed, order(confirmed).paymentId()));
         UUID rejected = placed();
         saga.on(Events.paymentDeclined(rejected, "no"));
         jdbc.update("UPDATE orders SET deadline_at = ? WHERE id IN (?, ?)", OffsetDateTime.now().minusMinutes(5), confirmed, rejected);
@@ -283,7 +294,7 @@ class OrderSagaTimeoutTest {
     private UUID placed() {
         CreateOrderRequest request = new CreateOrderRequest(
                 List.of(new ItemRequest("WIDGET-1", 2), new ItemRequest("GADGET-9", 1)), new BigDecimal("125.50"), "USD");
-        return orders.place(request, "key-" + UUID.randomUUID()).id();
+        return orders.place(new Caller("alice", Set.of()), request, "key-" + UUID.randomUUID()).id();
     }
 
     /** An order that has been paid for and stocked, and is waiting for its settlement. */

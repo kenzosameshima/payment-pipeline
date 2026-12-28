@@ -1,5 +1,6 @@
 package com.example.payments.commands;
 
+import com.example.payments.domain.CurrencyDecimals;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -55,6 +56,7 @@ public class PaymentCommandParser {
             require(raw.amount() != null && raw.amount().signum() > 0, "amount (a positive number)", raw);
             require(raw.amount().stripTrailingZeros().scale() <= MAX_DECIMALS, "amount (at most 4 decimals)", raw);
             require(raw.currency() != null && raw.currency().matches("[A-Z]{3}"), "currency (3 letters)", raw);
+            require(CurrencyDecimals.allow(raw.amount(), raw.currency()), "amount (not possible in " + raw.currency() + ")", raw);
         }
         return new PaymentCommand(raw.commandId(), type, raw.orderId(), raw.amount(), raw.currency());
     }

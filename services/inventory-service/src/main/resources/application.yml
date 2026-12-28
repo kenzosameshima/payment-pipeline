@@ -1,10 +1,18 @@
 spring:
+  application:
+    # Also the name of the service in traces.
+    name: inventory-service
   datasource:
     # The inventory service owns its own database; see inventory-postgres in docker-compose.yml.
     url: jdbc:postgresql://localhost:5434/inventory
     username: inventory_user
     password: inventory_pass
     driver-class-name: org.postgresql.Driver
+  task:
+    scheduling:
+      pool:
+        # The default is one thread, so a relay waiting for the broker would hold up every other scheduled task.
+        size: 4
   flyway:
     enabled: true
     locations: classpath:db/migration
@@ -17,8 +25,20 @@ spring:
       auto-offset-reset: earliest
       # Offsets are committed by the listener container after each record is handled.
       enable-auto-commit: false
+      # A crashed instance keeps its partitions until its session runs out. The default, 45 s, is longer than the
+      # saga waits for an answer, so a crash cancelled orders that a restart would have finished.
+      heartbeat-interval: 3s
+      properties:
+        session.timeout.ms: 10000
+        # A consumer that starts before its topic exists looks for it again this often. The default is 5 minutes, in which
+        # the first orders of a new broker timed out.
+        metadata.max.age.ms: 10000
     listener:
       ack-mode: record
+      # Partitions handled at the same time.
+      concurrency: 3
+      # Handling a message continues the trace in its header, and is timed as spring_kafka_listener_seconds.
+      observation-enabled: true
     producer:
       # Every in-sync replica must acknowledge, and the idempotent producer removes duplicates
       # caused by its own internal retries.

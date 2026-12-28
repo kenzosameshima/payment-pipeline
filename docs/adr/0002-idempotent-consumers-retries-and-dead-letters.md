@@ -21,7 +21,7 @@ transaction that writes the ledger entry and increments the balance. The insert 
 - If anything fails after the claim, the claim rolls back with the effect, so a retry can still apply
   the event. An event is never marked done without its effect, nor applied without being marked.
 
-**A second guard on the business key.** `ledger_entries.payment_id` is unique, so a payment settles
+**A second guard on the business key.** `journal_entries` is unique per payment and kind, so a payment settles
 once even if a buggy producer emitted two settlement events with different event ids. This is also
 why purging old dedup records is safe (below).
 
@@ -29,7 +29,13 @@ why purging old dedup records is safe (below).
 committed only after its record was handled. A crash in between redelivers the record, and the dedup
 absorbs it. The effect is exactly-once; the delivery stays at-least-once.
 
-**Retry transient failures with exponential backoff, in place.** A failure other than a malformed
+**Wait out a database outage.** While the database is unavailable (no connection, shutting down, out of
+resources, a deadlock), the message is retried until it is back, with the backoff below but no limit. The
+message is not at fault and the next one would fail the same way, so giving up would move every message
+that arrives during the outage to the dead-letter topic and leave the ledger incomplete until someone
+replayed them. A query timeout does not count: one message can cause that by itself, every time.
+
+**Retry other failures with exponential backoff, in place.** Any other failure that is not a malformed
 message is retried 5 times, waiting 0.5 s, 1 s, 2 s, 4 s and 8 s (about 15 s in total), then
 dead-lettered. The retries block the partition. That is deliberate: events are keyed by payment id,
 so blocking keeps one payment's events in order, and a failing event is never overtaken by the next.
@@ -53,12 +59,12 @@ payment id still rejects it.
 ## Consequences
 
 - **Head-of-line blocking.** While one event is being retried, the partition waits, up to about 15
-  seconds per failing event. With several failing events in a row a backlog builds. If this becomes a
+  seconds per failing event, or for as long as the database is down. With several failing events in a row a backlog builds. If this becomes a
   problem, retry topics (non-blocking retries) trade the ordering guarantee for throughput; the
   dedup does not change.
 - **The dead-letter topic needs an owner.** Nothing reads it. Alert on
   `messaging_consumer_dead_lettered_total` and `messaging_consumer_attempt_failures_total`. After a
-  fix, republish the dead letter's body to the main topic: the event never reached the ledger, so the
+  fix, republish the dead letter's body to the main topic with its original key: the event never reached the ledger, so the
   dedup lets it through exactly once.
 - **Exactly-once is an effect, not a delivery guarantee.** Kafka's own exactly-once semantics cover
   Kafka-to-Kafka pipelines; they cannot make a write to PostgreSQL and an offset commit atomic.

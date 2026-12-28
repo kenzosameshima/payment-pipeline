@@ -1,11 +1,14 @@
 package com.example.inventory.api;
 
+import com.example.inventory.InventoryServiceApplication;
 import com.example.inventory.commands.InventoryCommandHandler;
 import com.example.inventory.stock.StockLevel;
 import com.example.inventory.support.Commands;
 import com.example.inventory.support.PostgresTestConfig;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.context.annotation.Import;
@@ -13,12 +16,15 @@ import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.ResponseEntity;
 
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import static com.example.httpsecurity.test.TestTokens.as;
 import static com.example.inventory.support.Commands.item;
 import static com.example.inventory.support.Commands.sku;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = {"outbox.relay.enabled=false", "spring.kafka.listener.auto-startup=false"})
@@ -26,10 +32,18 @@ import static org.assertj.core.api.Assertions.assertThat;
 class StockControllerTest {
 
     @Autowired
+    private TestRestTemplate anonymous;
+
+    /** Sends every request with a token that may read and set stock. */
     private TestRestTemplate http;
 
     @Autowired
     private InventoryCommandHandler handler;
+
+    @BeforeEach
+    void callAsAnOperator() {
+        http = as(anonymous, "olga", "stock:operate");
+    }
 
     @Test
     void setsAndReadsStock() {
@@ -95,6 +109,66 @@ class StockControllerTest {
         assertThat(negative.getStatusCode().value()).isEqualTo(400);
         assertThat(missing.getStatusCode().value()).isEqualTo(400);
         assertThat(http.getForEntity("/api/v1/stock/" + sku, String.class).getStatusCode().value()).as("nothing was created").isEqualTo(404);
+    }
+
+    // ---- access --------------------------------------------------------------------------------------------------
+
+    @Test
+    void readingStockNeedsAScopeForIt() {
+        String sku = sku("READ");
+        put(sku, 1);
+
+        for (String path : List.of("/api/v1/stock", "/api/v1/stock/" + sku)) {
+            assertThat(status(anonymous, path)).as(path).isEqualTo(401);
+            assertThat(status(as(anonymous, "alice", "orders:read"), path)).as(path).isEqualTo(403);
+            assertThat(status(as(anonymous, "alice", "stock:read"), path)).as(path).isEqualTo(200);
+        }
+    }
+
+    @Test
+    void settingStockNeedsMoreThanReadingIt() {
+        String sku = sku("WRITE");
+        HttpEntity<Map<String, Integer>> body = new HttpEntity<>(Map.of("available", 5));
+
+        ResponseEntity<String> withoutToken = anonymous.exchange("/api/v1/stock/" + sku, HttpMethod.PUT, body, String.class);
+        ResponseEntity<String> asReader = as(anonymous, "alice", "stock:read").exchange("/api/v1/stock/" + sku, HttpMethod.PUT, body, String.class);
+
+        assertThat(withoutToken.getStatusCode().value()).isEqualTo(401);
+        assertThat(asReader.getStatusCode().value()).isEqualTo(403);
+        assertThat(status(http, "/api/v1/stock/" + sku)).as("nothing was created").isEqualTo(404);
+    }
+
+    @Test
+    void aRouteNobodyConfiguredIsDenied() {
+        assertThat(status(anonymous, "/actuator/info")).isEqualTo(401);
+        assertThat(status(http, "/actuator/info")).isEqualTo(403);
+        assertThat(http.exchange("/api/v1/stock/" + sku("DEL"), HttpMethod.DELETE, null, String.class).getStatusCode().value()).isEqualTo(403);
+    }
+
+    @Test
+    void healthIsPublic() {
+        assertThat(status(anonymous, "/actuator/health/readiness")).isEqualTo(200);
+    }
+
+    @Test
+    void aRefusalLooksLikeTheServicesOtherErrors() {
+        String notFound = http.getForEntity("/api/v1/stock/" + sku("MISSING"), String.class).getBody();
+        String unauthenticated = anonymous.getForEntity("/api/v1/stock", String.class).getBody();
+
+        assertThat(notFound).contains("\"status\":404", "\"error\":\"Not Found\"", "\"path\":");
+        assertThat(unauthenticated).contains("\"status\":401", "\"error\":\"Unauthorized\"", "\"path\":");
+    }
+
+    /** Everything else it needs is there, so the key is what stops it. */
+    @Test
+    void theServiceDoesNotStartWithoutAKey() {
+        assertThatThrownBy(() -> new SpringApplicationBuilder(InventoryServiceApplication.class, PostgresTestConfig.class)
+                .run("--server.port=0", "--spring.security.oauth2.resourceserver.jwt.public-key-location="))
+                .hasStackTraceContaining("There is no key to verify tokens with");
+    }
+
+    private static int status(TestRestTemplate http, String path) {
+        return http.getForEntity(path, String.class).getStatusCode().value();
     }
 
     private ResponseEntity<StockLevel> put(String sku, int available) {

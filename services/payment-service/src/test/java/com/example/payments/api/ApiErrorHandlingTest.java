@@ -18,6 +18,7 @@ import org.springframework.mock.web.MockHttpServletRequest;
 
 import java.util.UUID;
 
+import static com.example.httpsecurity.test.TestTokens.as;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -28,12 +29,17 @@ import static org.assertj.core.api.Assertions.assertThat;
 @Import(PostgresTestConfig.class)
 class ApiErrorHandlingTest {
 
-    @Autowired
+    /** Sends every request with a token that may do everything; who may do what is in PaymentAccessTest. */
     private TestRestTemplate http;
+
+    @Autowired
+    void callAsSomebodyWhoMayDoEverything(TestRestTemplate anonymous) {
+        http = as(anonymous, "olga", "payments:operate", "metrics:read");
+    }
 
     @Test
     void answersBadRequestForABodyThatIsNotJson() {
-        ResponseEntity<String> response = post("/api/v1/payments", "{not json");
+        ResponseEntity<String> response = post("/api/v1/payments/" + UUID.randomUUID() + "/settle", "{not json");
 
         assertThat(response.getStatusCode().value()).isEqualTo(400);
     }
@@ -45,12 +51,13 @@ class ApiErrorHandlingTest {
         assertThat(response.getStatusCode().value()).isEqualTo(400);
     }
 
+    /** Access rules are per method, so a method without one is refused before anybody asks whether it exists. */
     @Test
-    void answersMethodNotAllowedForAVerbTheEndpointDoesNotHave() {
+    void answersForbiddenForAVerbTheEndpointDoesNotHave() {
         ResponseEntity<String> response = http.exchange(
                 "/api/v1/payments/" + UUID.randomUUID() + "/settle", HttpMethod.GET, null, String.class);
 
-        assertThat(response.getStatusCode().value()).isEqualTo(405);
+        assertThat(response.getStatusCode().value()).isEqualTo(403);
     }
 
     @Test
@@ -59,7 +66,8 @@ class ApiErrorHandlingTest {
         headers.setContentType(MediaType.TEXT_PLAIN);
         headers.set("Idempotency-Key", "key-" + UUID.randomUUID());
 
-        ResponseEntity<String> response = http.postForEntity("/api/v1/payments", new HttpEntity<>("hello", headers), String.class);
+        ResponseEntity<String> response = http.postForEntity(
+                "/api/v1/payments/" + UUID.randomUUID() + "/settle", new HttpEntity<>("hello", headers), String.class);
 
         assertThat(response.getStatusCode().value()).isEqualTo(415);
     }
@@ -70,7 +78,7 @@ class ApiErrorHandlingTest {
 
         ResponseEntity<ApiError> response = handler.handleGeneric(
                 new IllegalStateException("could not execute statement [ERROR: relation \"payments\" does not exist]"),
-                new MockHttpServletRequest("POST", "/api/v1/payments"));
+                new MockHttpServletRequest("POST", "/api/v1/payments/x/settle"));
 
         assertThat(response.getStatusCode().value()).isEqualTo(500);
         assertThat(response.getBody().getMessage()).doesNotContain("relation");

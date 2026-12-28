@@ -28,6 +28,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.IntStream;
 
 import static com.example.inventory.support.Commands.item;
 import static com.example.inventory.support.Commands.sku;
@@ -110,6 +111,18 @@ class InventoryCommandHandlerTest {
 
         assertThat((String) JsonPath.read(lastEvent(orderId), "$.reason")).contains(unknown + " (not stocked)");
         assertThat(level(known)).isEqualTo(new StockLevel(known, 5, 0));
+    }
+
+    @Test
+    void answersAnOrderWhoseShortagesAreTooManyToListInFull() {
+        UUID orderId = UUID.randomUUID();
+        Item[] unknown = IntStream.range(0, 100).mapToObj(i -> item(sku("UNKNOWN-" + i), 1)).toArray(Item[]::new);
+
+        assertThat(handler.handle(Commands.reserve(orderId, unknown))).isEqualTo(Outcome.REJECTED);
+
+        assertThat(eventTypes(orderId)).containsExactly("StockReservationFailed");
+        assertThat((String) JsonPath.read(lastEvent(orderId), "$.reason"))
+                .startsWith("Insufficient stock: ").endsWith("…").hasSize(500);
     }
 
     // ---- exactly once ------------------------------------------------------------------------------------------
