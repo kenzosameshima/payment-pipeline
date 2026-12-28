@@ -36,6 +36,13 @@ docker compose exec order-postgres psql -U order_user -d orders \
 The second part of `traceparent` is the trace id. Published rows are deleted after 24 hours. See
 [ADR 0008](adr/0008-distributed-tracing.md).
 
+To see who or what moved it, and when, ask for its history as an operator:
+
+```bash
+curl -H "Authorization: Bearer $(scripts/dev-token.sh olga orders:operate)" localhost:8083/api/v1/orders/<order id>/history
+curl -H "Authorization: Bearer $(scripts/dev-token.sh olga payments:operate)" localhost:8080/api/v1/payments/<payment id>/history
+```
+
 ## Alerts
 
 ### OrdersNeedAttention

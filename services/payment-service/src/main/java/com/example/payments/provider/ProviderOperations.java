@@ -33,10 +33,11 @@ public class ProviderOperations {
         this.traces = traces;
     }
 
+    /** Who asked for it is what {@link com.example.payments.repository.ChangeCause} was told in this transaction. */
     public void add(UUID paymentId, Kind kind) {
         jdbc.sql("""
-                        INSERT INTO provider_operations (id, payment_id, kind, status, next_attempt_at, traceparent, created_at, updated_at)
-                        VALUES (:id, :paymentId, :kind, 'PENDING', :now, :traceparent, :now, :now)
+                        INSERT INTO provider_operations (id, payment_id, kind, status, next_attempt_at, traceparent, requested_by, created_at, updated_at)
+                        VALUES (:id, :paymentId, :kind, 'PENDING', :now, :traceparent, NULLIF(current_setting('audit.actor', TRUE), ''), :now, :now)
                         """)
                 .param("id", UUID.randomUUID())
                 .param("paymentId", paymentId)

@@ -9,6 +9,7 @@ import com.example.payments.provider.ProviderOperation;
 import com.example.payments.provider.ProviderOperation.Kind;
 import com.example.payments.provider.ProviderOperations;
 import com.example.payments.provider.ProviderRequests;
+import com.example.payments.repository.ChangeCause;
 import com.example.payments.repository.PaymentRepository;
 import com.example.payments.repository.VoidedOrders;
 import com.example.payments.service.PaymentLifecycle;
@@ -64,6 +65,7 @@ public class PaymentCommandHandler {
     private final PaymentRepository payments;
     private final VoidedOrders voidedOrders;
     private final PaymentLifecycle lifecycle;
+    private final ChangeCause cause;
     private final PaymentEvents events;
     private final ProviderRequests requests;
     private final ProviderOperations operations;
@@ -72,6 +74,7 @@ public class PaymentCommandHandler {
                                  PaymentRepository payments,
                                  VoidedOrders voidedOrders,
                                  PaymentLifecycle lifecycle,
+                                 ChangeCause cause,
                                  PaymentEvents events,
                                  ProviderRequests requests,
                                  ProviderOperations operations) {
@@ -79,6 +82,7 @@ public class PaymentCommandHandler {
         this.payments = payments;
         this.voidedOrders = voidedOrders;
         this.lifecycle = lifecycle;
+        this.cause = cause;
         this.events = events;
         this.requests = requests;
         this.operations = operations;
@@ -89,6 +93,7 @@ public class PaymentCommandHandler {
         if (!processedMessages.claim(command.commandId())) {
             return Outcome.DUPLICATE;
         }
+        cause.isCommand(command.type().name(), command.commandId());
         return switch (command.type()) {
             case AUTHORIZE_PAYMENT -> authorize(command);
             case SETTLE_PAYMENT -> settle(command);

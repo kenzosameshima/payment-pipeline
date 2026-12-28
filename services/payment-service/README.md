@@ -238,6 +238,22 @@ Metrics: `payments_provider_calls_total{kind,outcome}` (`approved`, `refused`, `
 `payments_provider_oldest_pending_seconds`, the one to alert on: operations are never given up, so one that is never
 answered only shows up as age.
 
+## History
+
+`GET /api/v1/payments/{id}/history` (`payments:operate`) lists every status a payment has had, oldest first: `statusBefore`, `statusAfter`, `cause`,
+`causeId`, `actor`, `reason` and `changedAt`.
+
+| `cause` | `causeId` | `actor` |
+|---------|-----------|---------|
+| `HTTP` | | The caller who created it |
+| The type of a command, such as `AUTHORIZE_PAYMENT` | The command's id | |
+| `PROVIDER_ANSWER` | The operation's id, which is also the idempotency key at the provider | Whoever asked for the operation over HTTP; nobody for a command |
+
+- **The database writes it**, with a trigger, so no change of a status can go without a row, not even one made by hand. That one has the
+  cause `DATABASE` and the database user as its actor.
+- **Rows are only ever added.** The database refuses to change or delete them, and the same goes for the refund requests.
+- It begins with the version that introduced it. A payment from before has no earlier rows.
+
 ## Idempotency Guarantees
 
 Each operation uses idempotency keys scoped to the caller and the operation, and an atomic database flow:
@@ -426,6 +442,8 @@ reference or its reason for refusing. The `id` is the idempotency key of every a
 `requested_by` (the token's subject, or the id of the command for an order's payment), `reason` (null for a command, which
 carries none) and `requested_at`. Written with the operation to ask the provider for, and never changed.
 
+**Payment Status Changes Table:** every status of every payment, written by a trigger and never changed; see [History](#history).
+
 **Voided Orders Table:** `order_id` (UUID, primary key) and `voided_at`. Orders voided before they had a payment.
 
 ## Testing
@@ -442,6 +460,7 @@ Docker must be running: integration tests start a PostgreSQL 16 container with T
 | Suite | Style | What it covers |
 |-------|-------|----------------|
 | `PaymentConcurrencyTest` | Full HTTP, real PostgreSQL | 50 parallel requests: same-key replay, state-machine races, failed operations release their key, metrics, probes |
+| `PaymentHistoryTest` | Full context, real PostgreSQL: every status with its cause and who asked for it, a change made by hand, rows that cannot be changed or deleted |
 | `ProviderFailureTest` | Full context, real PostgreSQL, the provider simulator over HTTP | A lost answer, a process that dies after the call, a provider that is down, refusals, voids and refunds that cross an unanswered call, concurrent refunds, concurrent workers, a call without an answer that holds up nobody, the limit on open calls |
 | `PaymentServiceTest` | Full context, real PostgreSQL | Create, authorize, settle and error paths |
 | `PaymentLifecycleTest` | Persistence slice, real PostgreSQL | Every allowed transition of the state machine and every refused one, with the event each records |

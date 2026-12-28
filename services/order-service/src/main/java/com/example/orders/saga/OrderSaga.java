@@ -2,6 +2,7 @@ package com.example.orders.saga;
 
 import com.example.messaging.MessagingTime;
 import com.example.messaging.consumer.ProcessedMessages;
+import com.example.orders.order.ChangeCause;
 import com.example.orders.order.Intervention;
 import com.example.orders.order.InterventionRefusedException;
 import com.example.orders.order.InterventionRepository;
@@ -86,6 +87,7 @@ public class OrderSaga {
 
     private final OrderRepository orders;
     private final InterventionRepository interventions;
+    private final ChangeCause cause;
     private final ProcessedMessages processedMessages;
     private final SagaCommands commands;
     private final SagaProperties properties;
@@ -93,12 +95,14 @@ public class OrderSaga {
 
     public OrderSaga(OrderRepository orders,
                      InterventionRepository interventions,
+                     ChangeCause cause,
                      ProcessedMessages processedMessages,
                      SagaCommands commands,
                      SagaProperties properties,
                      SagaMetrics metrics) {
         this.orders = orders;
         this.interventions = interventions;
+        this.cause = cause;
         this.processedMessages = processedMessages;
         this.commands = commands;
         this.properties = properties;
@@ -117,6 +121,7 @@ public class OrderSaga {
             return Outcome.IGNORED_UNKNOWN_ORDER;
         }
 
+        cause.is(event.type().name(), event.eventId(), null);
         OffsetDateTime now = MessagingTime.now();
         boolean applied = switch (event.type()) {
             case PAYMENT_AUTHORIZED -> paymentAuthorized(order, event, now);
@@ -307,6 +312,9 @@ public class OrderSaga {
     public int expireOverdue() {
         OffsetDateTime now = MessagingTime.now();
         List<Order> overdue = orders.lockOverdue(now, properties.timeoutBatchSize());
+        if (!overdue.isEmpty()) {
+            cause.is("TIMEOUT", null, null);
+        }
         for (Order order : overdue) {
             metrics.timedOut(order.status());
             timedOut(order, now);
@@ -488,6 +496,7 @@ public class OrderSaga {
     /** The record commits with the change, so neither exists without the other. */
     private void saveIntervention(Order order, OrderStatus before, Intervention.Action action, String operator, String note, OffsetDateTime now) {
         order.setUpdatedAt(now);
+        cause.is(action.name(), null, operator);
         orders.update(order);
         interventions.add(order.id(), new Intervention(action, operator, note, before, order.status(), now));
         log.info("Order {} is {} after {} by an operator", order.id(), order.status(), action);
