@@ -34,6 +34,8 @@ updates:
     ignore:
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
+      # Its tag names the JDK too, and an update of Maven came with JDK 27 instead of 21. The version of Java is changed by hand.
+      - dependency-name: "maven"
 
   # The images of the local stack. The system tests name the versions of PostgreSQL and Redpanda too, and the build that of
   # Prometheus: change them together.
