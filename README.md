@@ -55,6 +55,7 @@ the caller that made it, and so does an idempotency key. See [ADR 0004](docs/adr
 | `tests/system` | Runs the real services together, kills services, the broker and a database, and checks that every service still tells the same story |
 | `tests/load` | Places orders at a steady rate and measures how long they take; with the bottleneck it found |
 | `contracts` | One example of every Kafka message, which producers and consumers are both tested against |
+| `database` | The rights of each service's database user, applied with the migrations |
 | `docs/adr` | Architecture decision records |
 | `docs/operations.md` | How to watch the stack, find one order, and act on each alert |
 | `observability` | Alert rules with their tests, and the Grafana dashboard |
