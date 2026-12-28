@@ -4,6 +4,7 @@ import com.example.httpsecurity.test.TestTokens;
 import com.example.payments.PaymentProcessingApiApplication;
 import com.example.payments.commands.PaymentCommandHandler;
 import com.example.payments.support.Commands;
+import com.example.payments.support.OrderlessPayments;
 import com.example.payments.support.PaymentApi;
 import com.example.payments.support.PostgresTestConfig;
 import com.jayway.jsonpath.JsonPath;
@@ -15,12 +16,15 @@ import org.springframework.boot.test.autoconfigure.actuate.observability.AutoCon
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.context.annotation.Import;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.time.Instant;
 import java.util.Date;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import static com.example.httpsecurity.test.TestTokens.as;
@@ -29,7 +33,7 @@ import static com.example.httpsecurity.test.TestTokens.sign;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-/** Who may make and move payments, over real HTTP and against a real PostgreSQL. */
+/** Who may move payments, over real HTTP and against a real PostgreSQL. */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {"outbox.relay.enabled=false", "spring.kafka.listener.auto-startup=false"})
 @AutoConfigureObservability
 @Import(PostgresTestConfig.class)
@@ -44,25 +48,22 @@ class PaymentAccessTest {
     @Autowired
     private JdbcTemplate jdbc;
 
-    private PaymentApi alice;
-    private PaymentApi bob;
     private PaymentApi operator;
+    private PaymentApi colleague;
 
     @BeforeEach
     void callers() {
-        alice = new PaymentApi(as(anonymous, "alice", "payments:write"));
-        bob = new PaymentApi(as(anonymous, "bob", "payments:write"));
         operator = new PaymentApi(as(anonymous, "olga", "payments:operate"));
+        colleague = new PaymentApi(as(anonymous, "otto", "payments:operate"));
     }
 
     // ---- scopes --------------------------------------------------------------------------------------------------
 
     @Test
     void nothingIsAnsweredWithoutAToken() {
-        String id = create(alice);
+        String id = OrderlessPayments.create(jdbc);
         PaymentApi nobody = new PaymentApi(anonymous);
 
-        assertThat(status(nobody.create(key(), "ORDER-1"))).isEqualTo(401);
         assertThat(status(nobody.authorize(id, key()))).isEqualTo(401);
         assertThat(status(nobody.settle(id, key()))).isEqualTo(401);
         assertThat(status(nobody.refund(id, key()))).isEqualTo(401);
@@ -72,36 +73,49 @@ class PaymentAccessTest {
     void aTokenThatCannotBeTrustedIsRefused() {
         Date past = Date.from(Instant.now().minusSeconds(300));
         List<String> tokens = List.of(
-                sign(claims("alice", "payments:write").build(), TestTokens.newKeyPair()),
-                sign(claims("alice", "payments:write").expirationTime(past).build()),
-                sign(claims("alice", "payments:write").issuer("https://elsewhere.test").build()),
-                sign(claims("alice", "payments:write").audience("another-api").build()));
+                sign(claims("olga", "payments:operate").build(), TestTokens.newKeyPair()),
+                sign(claims("olga", "payments:operate").expirationTime(past).build()),
+                sign(claims("olga", "payments:operate").issuer("https://elsewhere.test").build()),
+                sign(claims("olga", "payments:operate").audience("another-api").build()));
 
+        String id = OrderlessPayments.create(jdbc);
         for (String token : tokens) {
-            assertThat(status(new PaymentApi(TestTokens.withToken(anonymous, token)).create(key(), "ORDER-1"))).isEqualTo(401);
+            assertThat(status(new PaymentApi(TestTokens.withToken(anonymous, token)).authorize(id, key()))).isEqualTo(401);
         }
     }
 
+    /** Only the order saga makes payments, with the amount the order service worked out. No token lets a caller choose one. */
     @Test
-    void eachOperationNeedsItsOwnScope() {
-        String id = create(alice);
-        PaymentApi reader = new PaymentApi(as(anonymous, "alice", "orders:write"));
+    void nobodyMakesAPaymentOverHttp() {
+        String reference = "ORDER-" + UUID.randomUUID();
+        HttpHeaders headers = new HttpHeaders();
+        headers.set("Idempotency-Key", key());
+        var request = new HttpEntity<>(Map.of("merchantReference", reference, "amount", "0.01", "currency", "USD"), headers);
+        TestRestTemplate everything = as(anonymous, "olga", "payments:write", "payments:operate", "orders:write", "orders:operate", "metrics:read");
 
-        assertThat(status(reader.create(key(), "ORDER-1"))).isEqualTo(403);
-        assertThat(status(reader.authorize(id, key()))).isEqualTo(403);
-        assertThat(status(operator.create(key(), "ORDER-1"))).as("operating is not creating").isEqualTo(403);
-        assertThat(status(alice.authorize(id, key()))).isEqualTo(200);
-        assertThat(status(alice.settle(id, key()))).as("not even its creator settles it").isEqualTo(403);
+        assertThat(status(anonymous.postForEntity("/api/v1/payments", request, String.class))).isEqualTo(401);
+        assertThat(status(everything.postForEntity("/api/v1/payments", request, String.class))).isEqualTo(403);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM payments WHERE merchant_reference = ?", Integer.class, reference)).isZero();
+    }
+
+    /** Not even whoever made the payment, with the scope that used to be enough. */
+    @Test
+    void onlyOperatorsMoveAPayment() {
+        String id = OrderlessPayments.create(jdbc);
+        PaymentApi maker = new PaymentApi(as(anonymous, OrderlessPayments.MADE_BY, "payments:write", "orders:write", "reconciliation:read"));
+
+        assertThat(status(maker.authorize(id, key()))).isEqualTo(403);
+        assertThat(status(operator.authorize(id, key()))).isEqualTo(200);
+        assertThat(status(maker.settle(id, key()))).isEqualTo(403);
         assertThat(status(operator.settle(id, key()))).isEqualTo(200);
-        assertThat(status(alice.refund(id, key()))).as("nor refunds it").isEqualTo(403);
-        assertThat(status(new PaymentApi(as(anonymous, "reconciliation", "reconciliation:read")).refund(id, key()))).isEqualTo(403);
+        assertThat(status(maker.refund(id, key()))).isEqualTo(403);
         assertThat(statusOf(id)).isEqualTo("SETTLED");
         assertThat(status(operator.refund(id, key()))).isEqualTo(200);
     }
 
     @Test
     void aRouteNobodyConfiguredIsDenied() {
-        TestRestTemplate everything = as(anonymous, "olga", "payments:write", "payments:operate", "metrics:read");
+        TestRestTemplate everything = as(anonymous, "olga", "payments:operate", "metrics:read");
 
         assertThat(status(anonymous.getForEntity("/actuator/info", String.class))).isEqualTo(401);
         assertThat(status(everything.getForEntity("/actuator/info", String.class))).isEqualTo(403);
@@ -117,83 +131,41 @@ class PaymentAccessTest {
 
     @Test
     void refusalsUseTheServicesErrorFormat() {
-        String id = create(alice);
+        String id = OrderlessPayments.create(jdbc);
 
-        for (ResponseEntity<String> refusal : List.of(new PaymentApi(anonymous).settle(id, key()), alice.settle(id, key()))) {
+        for (ResponseEntity<String> refusal : List.of(new PaymentApi(anonymous).settle(id, key()),
+                new PaymentApi(as(anonymous, "alice", "orders:write")).settle(id, key()))) {
             assertThat(JsonPath.<Integer>read(refusal.getBody(), "$.status")).isEqualTo(status(refusal));
             assertThat(JsonPath.<String>read(refusal.getBody(), "$.errorCode")).isEqualTo("REQUEST_REJECTED");
             assertThat(refusal.getBody()).doesNotContain("scope").doesNotContain("Exception");
         }
     }
 
-    // ---- whose payment it is -------------------------------------------------------------------------------------
-
     @Test
-    void somebodyElsesPaymentLooksLikeOneThatDoesNotExist() {
-        String id = create(alice);
-        String unknown = UUID.randomUUID().toString();
-
-        ResponseEntity<String> byBob = bob.authorize(id, key());
-        ResponseEntity<String> missing = bob.authorize(unknown, key());
-
-        assertThat(status(byBob)).isEqualTo(404);
-        for (String field : List.of("$.status", "$.errorCode", "$.message", "$.details")) {
-            assertThat(JsonPath.<Object>read(byBob.getBody(), field)).hasToString(
-                    JsonPath.<Object>read(missing.getBody(), field).toString().replace(unknown, id));
-        }
-        assertThat(statusOf(id)).as("it was not touched").isEqualTo("CREATED");
-    }
-
-    @Test
-    void anOperatorActsOnAnybodysPayment() {
-        String id = create(alice);
-
-        assertThat(status(operator.authorize(id, key()))).isEqualTo(200);
-        assertThat(status(operator.settle(id, key()))).isEqualTo(200);
-    }
-
-    @Test
-    void anOrdersPaymentIsNobodysOverHttp() {
+    void anOrdersPaymentIsRefusedEvenToAnOperator() {
         UUID orderId = UUID.randomUUID();
         commands.handle(Commands.authorize(orderId, "500", "USD"));
         String id = jdbc.queryForObject("SELECT id::text FROM payments WHERE order_id = ?", String.class, orderId);
 
-        assertThat(status(alice.authorize(id, key()))).as("she is not told that it exists").isEqualTo(404);
         assertThat(status(operator.authorize(id, key()))).isEqualTo(409);
-    }
-
-    @Test
-    void aPaymentFromBeforeOwnersIsLeftToOperators() {
-        String id = create(alice);
-        jdbc.update("UPDATE payments SET owner = NULL WHERE id = ?::uuid", id);
-
-        assertThat(status(alice.authorize(id, key()))).isEqualTo(404);
-        assertThat(status(operator.authorize(id, key()))).isEqualTo(200);
     }
 
     // ---- whose idempotency key it is -----------------------------------------------------------------------------
 
     @Test
-    void twoCallersCanUseTheSameKeyAndEachGetsItsOwnPayment() {
+    void twoCallersCanUseTheSameKeyAndEachGetsItsOwnResult() {
         String key = key();
+        String first = OrderlessPayments.create(jdbc);
+        String second = OrderlessPayments.create(jdbc);
 
-        ResponseEntity<String> forAlice = alice.create(key, "ORDER-1");
-        ResponseEntity<String> forBob = bob.create(key, "ORDER-1");
+        ResponseEntity<String> forOlga = operator.authorize(first, key);
+        ResponseEntity<String> forOtto = colleague.authorize(second, key);
 
-        assertThat(status(forBob)).isEqualTo(201);
-        assertThat(PaymentApi.paymentIdOf(forBob)).isNotEqualTo(PaymentApi.paymentIdOf(forAlice));
-        assertThat(alice.create(key, "ORDER-1").getBody()).as("a retry still gets the caller's own").isEqualTo(forAlice.getBody());
-        assertThat(bob.create(key, "ORDER-1").getBody()).isEqualTo(forBob.getBody());
-    }
-
-    @Test
-    void repeatingAnothersAuthorizationWithItsKeyDoesNotShowItsResult() {
-        String id = create(alice);
-        String key = key();
-        alice.authorize(id, key);
-
-        assertThat(status(bob.authorize(id, key))).isEqualTo(404);
-        assertThat(status(alice.authorize(id, key))).as("its own retry replays").isEqualTo(200);
+        assertThat(status(forOtto)).isEqualTo(200);
+        assertThat(forOlga.getBody()).contains(first);
+        assertThat(forOtto.getBody()).contains(second);
+        assertThat(operator.authorize(first, key).getBody()).as("a retry still gets the caller's own").isEqualTo(forOlga.getBody());
+        assertThat(colleague.authorize(second, key).getBody()).isEqualTo(forOtto.getBody());
     }
 
     // ---- configuration -------------------------------------------------------------------------------------------
@@ -204,12 +176,6 @@ class PaymentAccessTest {
         assertThatThrownBy(() -> new SpringApplicationBuilder(PaymentProcessingApiApplication.class, PostgresTestConfig.class)
                 .run("--server.port=0", "--spring.security.oauth2.resourceserver.jwt.public-key-location="))
                 .hasStackTraceContaining("There is no key to verify tokens with");
-    }
-
-    private static String create(PaymentApi caller) {
-        ResponseEntity<String> created = caller.create(key(), "ORDER-1");
-        assertThat(status(created)).isEqualTo(201);
-        return PaymentApi.paymentIdOf(created);
     }
 
     private String statusOf(String paymentId) {

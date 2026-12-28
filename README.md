@@ -36,8 +36,8 @@ The payment service asks an external payment provider, here a simulator, to hold
 answer is lost it asks again with the same idempotency key, so the money moves once. See
 [ADR 0005](docs/adr/0005-payment-provider.md).
 
-Every HTTP request needs a signed token, and every route that nobody allowed is denied. An order or a payment belongs to
-the caller that made it, and so does an idempotency key. See [ADR 0004](docs/adr/0004-http-authentication.md).
+Every HTTP request needs a signed token, and every route that nobody allowed is denied. An order belongs to
+the caller that placed it, and so does an idempotency key. Nobody makes a payment over HTTP: only the order saga does. See [ADR 0004](docs/adr/0004-http-authentication.md).
 
 ## Repository layout
 

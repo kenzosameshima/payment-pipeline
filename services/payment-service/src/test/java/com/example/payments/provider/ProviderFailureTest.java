@@ -6,6 +6,7 @@ import com.example.payments.domain.Payment;
 import com.example.payments.provider.ProviderOperation.Kind;
 import com.example.payments.repository.PaymentRepository;
 import com.example.payments.support.Commands;
+import com.example.payments.support.OrderlessPayments;
 import com.example.payments.support.PaymentApi;
 import com.example.payments.support.PostgresTestConfig;
 import com.example.provider.Fault;
@@ -68,7 +69,7 @@ class ProviderFailureTest {
 
     @BeforeEach
     void setUp() {
-        api = new PaymentApi(as(http, "olga", "payments:write", "payments:operate"));
+        api = new PaymentApi(as(http, "olga", "payments:operate"));
     }
 
     // ---- the answer is lost ------------------------------------------------------------------------------------
@@ -124,7 +125,7 @@ class ProviderFailureTest {
 
     @Test
     void overHttpAnUnansweredRequestIsAcceptedAndARetryWithTheSameKeyFindsOut() {
-        String paymentId = PaymentApi.paymentIdOf(api.create(key(), "ORDER-1"));
+        String paymentId = OrderlessPayments.create(jdbc);
         String key = key();
         provider.failNext(Fault.UNAVAILABLE);
 
@@ -183,7 +184,7 @@ class ProviderFailureTest {
 
     @Test
     void overHttpARefusedSettlementSaysSoEveryTime() {
-        String paymentId = PaymentApi.paymentIdOf(api.create(key(), "ORDER-1"));
+        String paymentId = OrderlessPayments.create(jdbc);
         jdbc.update("UPDATE payments SET status = 'AUTHORIZED' WHERE id = ?::uuid", paymentId);
         String key = key();
 
@@ -400,7 +401,7 @@ class ProviderFailureTest {
 
     @Test
     void overHttpARefusedRefundSaysSoEveryTime() {
-        String paymentId = PaymentApi.paymentIdOf(api.create(key(), "ORDER-1"));
+        String paymentId = OrderlessPayments.create(jdbc);
         jdbc.update("UPDATE payments SET status = 'SETTLED' WHERE id = ?::uuid", paymentId);
         String key = key();
 
@@ -436,7 +437,7 @@ class ProviderFailureTest {
             return call.callRealMethod();
         }).when(client).send(any(), any());
 
-        String paymentId = PaymentApi.paymentIdOf(api.create(key(), "ORDER-1"));
+        String paymentId = OrderlessPayments.create(jdbc);
         api.authorize(paymentId, key());
         assertThat(inTransaction.getAndSet(null)).as("for an HTTP request").isFalse();
 
@@ -513,7 +514,7 @@ class ProviderFailureTest {
     }
 
     private String settledOverHttp() {
-        String paymentId = PaymentApi.paymentIdOf(api.create(key(), "ORDER-1"));
+        String paymentId = OrderlessPayments.create(jdbc);
         api.authorize(paymentId, key());
         assertThat(api.settle(paymentId, key()).getStatusCode().value()).isEqualTo(200);
         return paymentId;

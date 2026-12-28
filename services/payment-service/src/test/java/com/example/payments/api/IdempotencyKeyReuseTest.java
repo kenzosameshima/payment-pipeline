@@ -1,5 +1,6 @@
 package com.example.payments.api;
 
+import com.example.payments.support.OrderlessPayments;
 import com.example.payments.support.PaymentApi;
 import com.example.payments.support.PostgresTestConfig;
 import org.junit.jupiter.api.BeforeEach;
@@ -36,7 +37,7 @@ class IdempotencyKeyReuseTest {
 
     @Autowired
     void callAsSomebodyWhoMayDoEverything(TestRestTemplate anonymous) {
-        http = as(anonymous, "olga", "payments:write", "payments:operate", "metrics:read");
+        http = as(anonymous, "olga", "payments:operate", "metrics:read");
     }
 
     @BeforeEach
@@ -45,37 +46,9 @@ class IdempotencyKeyReuseTest {
     }
 
     @Test
-    void retryingTheSameCreateReturnsTheSamePayment() {
-        String key = key();
-        String reference = "ORDER-" + UUID.randomUUID();
-
-        ResponseEntity<String> first = api.create(key, reference);
-        ResponseEntity<String> retry = api.create(key, reference);
-
-        assertThat(first.getStatusCode().value()).isEqualTo(201);
-        assertThat(retry.getStatusCode().value()).isEqualTo(201);
-        assertThat(retry.getBody()).isEqualTo(first.getBody());
-    }
-
-    @Test
-    void refusesACreateWithAKeyThatCreatedADifferentPayment() {
-        String key = key();
-        String firstReference = "ORDER-" + UUID.randomUUID();
-        String otherReference = "ORDER-" + UUID.randomUUID();
-        api.create(key, firstReference);
-
-        ResponseEntity<String> other = api.create(key, otherReference);
-
-        assertThat(other.getStatusCode().value()).isEqualTo(409);
-        assertThat(other.getBody()).contains("IDEMPOTENCY_KEY_REUSED");
-        assertThat(count("SELECT count(*) FROM payments WHERE merchant_reference = ?", otherReference))
-                .as("the refused request created nothing").isZero();
-    }
-
-    @Test
     void refusesAnAuthorizeWithAKeyThatAuthorizedAnotherPayment() {
-        String firstId = PaymentApi.paymentIdOf(api.create(key(), "ORDER-" + UUID.randomUUID()));
-        String otherId = PaymentApi.paymentIdOf(api.create(key(), "ORDER-" + UUID.randomUUID()));
+        String firstId = OrderlessPayments.create(jdbc);
+        String otherId = OrderlessPayments.create(jdbc);
         String key = key();
         api.authorize(firstId, key);
 
@@ -122,19 +95,18 @@ class IdempotencyKeyReuseTest {
     @Test
     void refusesAKeyRecordedBeforeKeysBelongedToACaller() {
         String key = key();
-        String reference = "ORDER-" + UUID.randomUUID();
-        String paymentId = PaymentApi.paymentIdOf(api.create(key, reference));
+        String paymentId = settled();
+        api.refund(paymentId, key);
         jdbc.update("UPDATE idempotency_records SET caller = NULL, request_fingerprint = NULL WHERE idempotency_key = ?", key);
 
-        ResponseEntity<String> retry = api.create(key, reference);
+        ResponseEntity<String> retry = api.refund(paymentId, key);
 
         assertThat(retry.getStatusCode().value()).isEqualTo(409);
-        assertThat(retry.getBody()).contains("IDEMPOTENCY_KEY_REUSED").doesNotContain(paymentId);
-        assertThat(count("SELECT count(*) FROM payments WHERE merchant_reference = ?", reference)).as("nothing new was created").isEqualTo(1);
+        assertThat(retry.getBody()).contains("IDEMPOTENCY_KEY_REUSED").as("nothing of the first result").doesNotContain("REFUNDED", "merchantReference");
     }
 
     private String authorized() {
-        String id = PaymentApi.paymentIdOf(api.create(key(), "ORDER-" + UUID.randomUUID()));
+        String id = OrderlessPayments.create(jdbc);
         api.authorize(id, key());
         return id;
     }
@@ -143,11 +115,6 @@ class IdempotencyKeyReuseTest {
         String id = authorized();
         api.settle(id, key());
         return id;
-    }
-
-    private int count(String sql, Object... args) {
-        Integer count = jdbc.queryForObject(sql, Integer.class, args);
-        return count == null ? 0 : count;
     }
 
     private static String key() {

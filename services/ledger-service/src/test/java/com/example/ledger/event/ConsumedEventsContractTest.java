@@ -37,7 +37,6 @@ class ConsumedEventsContractTest {
                 new PaymentEvent(id(7), "PaymentVoided", WHEN, null, null, null, null, "VOIDED"));
         events.put("payment-settlement-rejected", event(8, "PaymentSettlementRejected", ORDER, "125.5000", "VOIDED"));
         events.put("payment-void-rejected", event(9, "PaymentVoidRejected", ORDER, "125.5000", "SETTLED"));
-        events.put("payment-created-over-http", event(10, "PaymentCreated", "INVOICE-1001", "125.5000", "CREATED"));
         events.put("payment-authorized-over-http", event(11, "PaymentAuthorized", "INVOICE-1001", "125.5000", "AUTHORIZED"));
         events.put("payment-settled-over-http", event(12, "PaymentSettled", "INVOICE-1001", "125.5000", "SETTLED"));
         events.put("payment-refunded", event(17, "PaymentRefunded", ORDER, "125.5000", "REFUNDED"));

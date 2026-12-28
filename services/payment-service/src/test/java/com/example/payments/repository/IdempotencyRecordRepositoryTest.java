@@ -39,7 +39,7 @@ class IdempotencyRecordRepositoryTest {
 
         IdempotencyRecord record = new IdempotencyRecord();
         record.setCaller("alice");
-        record.setOperation(IdempotencyOperation.CREATE_PAYMENT);
+        record.setOperation(IdempotencyOperation.SETTLE_PAYMENT);
         record.setIdempotencyKey("idem-a");
         record.setStatus(IdempotencyRecordStatus.COMPLETED);
         record.setPaymentId(payment.getId());
@@ -49,7 +49,7 @@ class IdempotencyRecordRepositoryTest {
         idempotencyRecordRepository.saveAndFlush(record);
 
         Optional<IdempotencyRecord> loaded = idempotencyRecordRepository
-                .findByCallerAndOperationAndIdempotencyKey("alice", IdempotencyOperation.CREATE_PAYMENT, "idem-a");
+                .findByCallerAndOperationAndIdempotencyKey("alice", IdempotencyOperation.SETTLE_PAYMENT, "idem-a");
 
         assertTrue(loaded.isPresent());
         assertEquals(payment.getId(), loaded.get().getPaymentId());

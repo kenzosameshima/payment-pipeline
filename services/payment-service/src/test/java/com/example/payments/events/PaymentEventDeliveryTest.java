@@ -1,11 +1,7 @@
 package com.example.payments.events;
 
-import com.example.httpsecurity.Caller;
-import com.example.payments.api.dto.AuthorizePaymentRequest;
-import com.example.payments.api.dto.CreatePaymentRequest;
-import com.example.payments.api.dto.PaymentResponse;
-import com.example.payments.api.dto.SettlePaymentRequest;
-import com.example.payments.service.PaymentService;
+import com.example.payments.commands.PaymentCommandHandler;
+import com.example.payments.support.Commands;
 import com.example.payments.support.PostgresTestConfig;
 import com.example.payments.support.RedpandaTestConfig;
 import com.jayway.jsonpath.JsonPath;
@@ -22,13 +18,11 @@ import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.testcontainers.redpanda.RedpandaContainer;
 
-import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -42,10 +36,8 @@ import static org.awaitility.Awaitility.await;
 @Import({PostgresTestConfig.class, RedpandaTestConfig.class})
 class PaymentEventDeliveryTest {
 
-    private static final Caller OLGA = new Caller("olga", Set.of("payments:write", "payments:operate"));
-
     @Autowired
-    private PaymentService paymentService;
+    private PaymentCommandHandler commands;
 
     @Autowired
     private JdbcTemplate jdbc;
@@ -55,8 +47,7 @@ class PaymentEventDeliveryTest {
 
     @Test
     void forwardsEveryTransitionKeyedByPaymentIdInTheOrderItHappened() {
-        PaymentResponse payment = lifecycle();
-        String paymentId = payment.getPaymentId().toString();
+        String paymentId = settledPayment();
 
         List<ConsumerRecord<String, String>> records = consume(paymentId, 3, Duration.ofSeconds(30), Duration.ZERO);
 
@@ -76,8 +67,7 @@ class PaymentEventDeliveryTest {
 
     @Test
     void marksEventsPublishedAndNeverSendsThemAgain() {
-        PaymentResponse payment = lifecycle();
-        String paymentId = payment.getPaymentId().toString();
+        String paymentId = settledPayment();
 
         await().atMost(Duration.ofSeconds(30)).untilAsserted(() ->
                 assertThat(jdbc.queryForObject(
@@ -93,20 +83,19 @@ class PaymentEventDeliveryTest {
                 Long.class, paymentId)).isEqualTo(3L);
     }
 
-    private PaymentResponse lifecycle() {
-        CreatePaymentRequest create = new CreatePaymentRequest();
-        create.setMerchantReference("ORDER-" + UUID.randomUUID());
-        create.setAmount(new BigDecimal("42.5"));
-        create.setCurrency("EUR");
-        PaymentResponse created = paymentService.createPayment(OLGA, create, "create-" + UUID.randomUUID());
+    /** A payment made for an order and settled, as the order's commands do it. The worker asks the provider. */
+    private String settledPayment() {
+        UUID orderId = UUID.randomUUID();
+        commands.handle(Commands.authorize(orderId, "42.5", "EUR"));
+        awaitStatus(orderId, "AUTHORIZED");
+        commands.handle(Commands.settle(orderId));
+        awaitStatus(orderId, "SETTLED");
+        return jdbc.queryForObject("SELECT id::text FROM payments WHERE order_id = ?", String.class, orderId);
+    }
 
-        AuthorizePaymentRequest authorize = new AuthorizePaymentRequest();
-        authorize.setAuthorizationCode("AUTH-1");
-        paymentService.authorizePayment(OLGA, created.getPaymentId(), authorize, "authorize-" + UUID.randomUUID());
-
-        SettlePaymentRequest settle = new SettlePaymentRequest();
-        settle.setSettlementReference("SET-1");
-        return paymentService.settlePayment(OLGA, created.getPaymentId(), settle, "settle-" + UUID.randomUUID());
+    private void awaitStatus(UUID orderId, String status) {
+        await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> assertThat(
+                jdbc.queryForObject("SELECT status FROM payments WHERE order_id = ?", String.class, orderId)).isEqualTo(status));
     }
 
     /**

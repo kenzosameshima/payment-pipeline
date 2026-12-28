@@ -2,21 +2,19 @@ package com.example.payments.service;
 
 import com.example.httpsecurity.Caller;
 import com.example.payments.api.dto.AuthorizePaymentRequest;
-import com.example.payments.api.dto.CreatePaymentRequest;
 import com.example.payments.api.dto.PaymentResponse;
 import com.example.payments.api.dto.SettlePaymentRequest;
 import com.example.payments.domain.PaymentStatus;
-import com.example.payments.repository.IdempotencyRecordRepository;
-import com.example.payments.repository.PaymentRepository;
 import com.example.payments.service.exception.InvalidPaymentStateException;
 import com.example.payments.service.exception.PaymentNotFoundException;
+import com.example.payments.support.OrderlessPayments;
 import com.example.payments.support.PostgresTestConfig;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
+import org.springframework.jdbc.core.JdbcTemplate;
 
-import java.math.BigDecimal;
 import java.util.Set;
 import java.util.UUID;
 
@@ -29,45 +27,18 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 @Import(PostgresTestConfig.class)
 class PaymentServiceTest {
 
-    private static final Caller OLGA = new Caller("olga", Set.of("payments:write", "payments:operate"));
+    private static final Caller OLGA = new Caller("olga", Set.of("payments:operate"));
 
     @Autowired
-    private PaymentRepository paymentRepository;
-
-    @Autowired
-    private IdempotencyRecordRepository idempotencyRecordRepository;
+    private JdbcTemplate jdbc;
 
     @Autowired
     private PaymentService paymentService;
 
     @Test
-    void createPaymentShouldPersistAndReturnResponse() {
-        CreatePaymentRequest request = new CreatePaymentRequest();
-        request.setMerchantReference("ORDER-1001");
-        request.setAmount(new BigDecimal("125.20"));
-        request.setCurrency("USD");
-
-        PaymentResponse response = paymentService.createPayment(OLGA, request, "idem-1");
-
-        assertNotNull(response.getPaymentId());
-        assertEquals("ORDER-1001", response.getMerchantReference());
-        // BigDecimal.equals is scale-sensitive: amounts are held at the column scale (4), so the
-        // original response matches idempotent replays read back from the database.
-        assertEquals(new BigDecimal("125.2000"), response.getAmount());
-        assertEquals("USD", response.getCurrency());
-        assertEquals(PaymentStatus.CREATED, response.getStatus());
-        assertNotNull(response.getCreatedAt());
-    }
-
-    @Test
     void authorizePaymentShouldUpdateStatusWhenCreated() {
-        // Setup: Create a payment in CREATED state
-        CreatePaymentRequest createRequest = new CreatePaymentRequest();
-        createRequest.setMerchantReference("ORDER-2002");
-        createRequest.setAmount(new BigDecimal("100.00"));
-        createRequest.setCurrency("USD");
-        PaymentResponse createResponse = paymentService.createPayment(OLGA, createRequest, "idem-create");
-        UUID paymentId = createResponse.getPaymentId();
+        // Setup: A payment in CREATED state
+        UUID paymentId = UUID.fromString(OrderlessPayments.create(jdbc, "ORDER-2002", "100.00", "USD"));
 
         // Act: Authorize the payment
         AuthorizePaymentRequest authRequest = new AuthorizePaymentRequest();
@@ -82,13 +53,8 @@ class PaymentServiceTest {
 
     @Test
     void authorizePaymentShouldFailWhenPaymentNotInCreatedState() {
-        // Setup: Create and authorize a payment
-        CreatePaymentRequest createRequest = new CreatePaymentRequest();
-        createRequest.setMerchantReference("ORDER-3003");
-        createRequest.setAmount(new BigDecimal("50.00"));
-        createRequest.setCurrency("GBP");
-        PaymentResponse createResponse = paymentService.createPayment(OLGA, createRequest, "idem-create-3");
-        UUID paymentId = createResponse.getPaymentId();
+        // Setup: Authorize a payment
+        UUID paymentId = UUID.fromString(OrderlessPayments.create(jdbc, "ORDER-3003", "50.00", "GBP"));
 
         AuthorizePaymentRequest authRequest = new AuthorizePaymentRequest();
         authRequest.setAuthorizationCode("AUTH-002");
@@ -101,13 +67,8 @@ class PaymentServiceTest {
 
     @Test
     void settlePaymentShouldUpdateStatusWhenAuthorized() {
-        // Setup: Create and authorize a payment
-        CreatePaymentRequest createRequest = new CreatePaymentRequest();
-        createRequest.setMerchantReference("ORDER-4004");
-        createRequest.setAmount(new BigDecimal("75.50"));
-        createRequest.setCurrency("EUR");
-        PaymentResponse createResponse = paymentService.createPayment(OLGA, createRequest, "idem-create-4");
-        UUID paymentId = createResponse.getPaymentId();
+        // Setup: Authorize a payment
+        UUID paymentId = UUID.fromString(OrderlessPayments.create(jdbc, "ORDER-4004", "75.50", "EUR"));
 
         AuthorizePaymentRequest authRequest = new AuthorizePaymentRequest();
         authRequest.setAuthorizationCode("AUTH-003");

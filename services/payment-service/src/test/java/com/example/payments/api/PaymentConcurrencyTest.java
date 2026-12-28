@@ -1,7 +1,7 @@
 package com.example.payments.api;
 
+import com.example.payments.support.OrderlessPayments;
 import com.example.payments.support.PostgresTestConfig;
-import com.jayway.jsonpath.JsonPath;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -18,7 +18,6 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
@@ -54,57 +53,38 @@ class PaymentConcurrencyTest {
 
     @Autowired
     void callAsSomebodyWhoMayDoEverything(TestRestTemplate anonymous) {
-        http = as(anonymous, "olga", "payments:write", "payments:operate", "metrics:read");
+        http = as(anonymous, "olga", "payments:operate", "metrics:read");
     }
 
     @Test
-    void parallelCreateWithSameKeyExecutesOnceAndReplaysTheResult() throws Exception {
-        String key = "create-" + UUID.randomUUID();
-        String merchantReference = "ORDER-" + UUID.randomUUID();
-        double executedBefore = outcome("CREATE_PAYMENT", "executed");
-        double replayedBefore = outcome("CREATE_PAYMENT", "replayed");
-
-        List<ResponseEntity<String>> responses = runInParallel(
-                () -> createPayment(key, merchantReference));
-
-        assertThat(outcome("CREATE_PAYMENT", "executed") - executedBefore)
-                .as("metrics: one execution").isEqualTo(1.0);
-        assertThat(outcome("CREATE_PAYMENT", "replayed") - replayedBefore)
-                .as("metrics: every other request is a replay").isEqualTo(PARALLEL_REQUESTS - 1.0);
-
-        assertThat(responses).extracting(r -> r.getStatusCode().value())
-                .as("every duplicate gets the original result, none fails")
-                .containsOnly(201);
-        Set<String> distinctBodies = responses.stream().map(ResponseEntity::getBody).collect(Collectors.toSet());
-        assertThat(distinctBodies)
-                .as("a replay returns exactly the response of the original request, as raw text")
-                .hasSize(1);
-
-        assertThat(count("SELECT count(*) FROM payments WHERE merchant_reference = ?", merchantReference))
-                .as("business logic ran exactly once")
-                .isEqualTo(1);
-        assertThat(count("SELECT count(*) FROM idempotency_records WHERE idempotency_key = ? AND status = 'COMPLETED'", key))
-                .isEqualTo(1);
-    }
-
-    @Test
-    void parallelAuthorizeWithSameKeyTransitionsOnceAndReplaysTheResult() throws Exception {
-        String paymentId = paymentIdOf(createPayment("create-" + UUID.randomUUID(), "ORDER-" + UUID.randomUUID()));
+    void parallelAuthorizeWithSameKeyExecutesOnceAndReplaysTheResult() throws Exception {
+        String paymentId = OrderlessPayments.create(jdbc);
         String key = "authorize-" + UUID.randomUUID();
+        double executedBefore = outcome("AUTHORIZE_PAYMENT", "executed");
+        double replayedBefore = outcome("AUTHORIZE_PAYMENT", "replayed");
 
         List<ResponseEntity<String>> responses = runInParallel(() -> authorize(paymentId, key));
 
-        assertThat(responses).extracting(r -> r.getStatusCode().value()).containsOnly(200);
+        assertThat(outcome("AUTHORIZE_PAYMENT", "executed") - executedBefore)
+                .as("metrics: one execution").isEqualTo(1.0);
+        assertThat(outcome("AUTHORIZE_PAYMENT", "replayed") - replayedBefore)
+                .as("metrics: every other request is a replay").isEqualTo(PARALLEL_REQUESTS - 1.0);
+        assertThat(responses).extracting(r -> r.getStatusCode().value())
+                .as("every duplicate gets the original result, none fails").containsOnly(200);
         assertThat(responses.stream().map(ResponseEntity::getBody).collect(Collectors.toSet()))
                 .as("all callers see the single authorization, byte for byte")
                 .hasSize(1);
         assertThat(jdbc.queryForObject("SELECT status FROM payments WHERE id = ?::uuid", String.class, paymentId))
                 .isEqualTo("AUTHORIZED");
+        assertThat(count("SELECT count(*) FROM provider_operations WHERE payment_id = ?::uuid", paymentId))
+                .as("the provider was asked for it once").isEqualTo(1);
+        assertThat(count("SELECT count(*) FROM idempotency_records WHERE idempotency_key = ? AND status = 'COMPLETED'", key))
+                .isEqualTo(1);
     }
 
     @Test
     void parallelAuthorizeWithDifferentKeysLetsExactlyOneWin() throws Exception {
-        String paymentId = paymentIdOf(createPayment("create-" + UUID.randomUUID(), "ORDER-" + UUID.randomUUID()));
+        String paymentId = OrderlessPayments.create(jdbc);
 
         List<ResponseEntity<String>> responses = runInParallel(
                 () -> authorize(paymentId, "authorize-" + UUID.randomUUID()));
@@ -133,14 +113,14 @@ class PaymentConcurrencyTest {
 
     @Test
     void exposesBusinessAndHttpMetricsForPrometheus() {
-        createPayment("create-" + UUID.randomUUID(), "ORDER-" + UUID.randomUUID());
+        authorize(OrderlessPayments.create(jdbc), "authorize-" + UUID.randomUUID());
 
         ResponseEntity<String> scrape = http.getForEntity("/actuator/prometheus", String.class);
 
         assertThat(scrape.getStatusCode().value()).isEqualTo(200);
         assertThat(scrape.getBody())
-                .contains("payments_idempotency_total{application=\"payment-service\",operation=\"CREATE_PAYMENT\",outcome=\"executed\"")
-                .contains("payments_transitions_total{application=\"payment-service\",status=\"CREATED\"")
+                .contains("payments_idempotency_total{application=\"payment-service\",operation=\"AUTHORIZE_PAYMENT\",outcome=\"executed\"")
+                .contains("payments_transitions_total{application=\"payment-service\",status=\"AUTHORIZED\"")
                 .contains("http_server_requests_seconds_bucket");
     }
 
@@ -152,40 +132,20 @@ class PaymentConcurrencyTest {
 
     @Test
     void replayReturnsTheOriginalResponseByteForByte() {
-        String key = "create-" + UUID.randomUUID();
-        String merchantReference = "ORDER-" + UUID.randomUUID();
+        String paymentId = OrderlessPayments.create(jdbc);
+        String key = "authorize-" + UUID.randomUUID();
 
-        ResponseEntity<String> original = createPayment(key, merchantReference);
-        ResponseEntity<String> replay = createPayment(key, merchantReference);
+        ResponseEntity<String> original = authorize(paymentId, key);
+        ResponseEntity<String> replay = authorize(paymentId, key);
 
-        assertThat(original.getStatusCode().value()).isEqualTo(201);
+        assertThat(original.getStatusCode().value()).isEqualTo(200);
         assertThat(replay.getBody())
                 .as("raw text, not parsed JSON: 125.5 and 125.5000 parse to the same number")
                 .isEqualTo(original.getBody());
     }
 
-    @Test
-    void rejectsAmountsThatThePrecisionOfTheColumnWouldSilentlyRound() {
-        String merchantReference = "ORDER-" + UUID.randomUUID();
-
-        ResponseEntity<String> response = post("/api/v1/payments", "create-" + UUID.randomUUID(), Map.of(
-                "merchantReference", merchantReference,
-                "amount", "10.123456",
-                "currency", "USD"));
-
-        assertThat(response.getStatusCode().value()).isEqualTo(400);
-        assertThat(count("SELECT count(*) FROM payments WHERE merchant_reference = ?", merchantReference)).isZero();
-    }
-
     private double outcome(String operation, String outcome) {
         return meters.counter("payments.idempotency", "operation", operation, "outcome", outcome).count();
-    }
-
-    private ResponseEntity<String> createPayment(String idempotencyKey, String merchantReference) {
-        return post("/api/v1/payments", idempotencyKey, Map.of(
-                "merchantReference", merchantReference,
-                "amount", "125.5",
-                "currency", "USD"));
     }
 
     private ResponseEntity<String> authorize(String paymentId, String idempotencyKey) {
@@ -198,10 +158,6 @@ class PaymentConcurrencyTest {
         headers.setContentType(MediaType.APPLICATION_JSON);
         headers.set("Idempotency-Key", idempotencyKey);
         return http.postForEntity(path, new HttpEntity<>(body, headers), String.class);
-    }
-
-    private String paymentIdOf(ResponseEntity<String> response) {
-        return JsonPath.read(response.getBody(), "$.paymentId");
     }
 
     private long count(String sql, Object... args) {
