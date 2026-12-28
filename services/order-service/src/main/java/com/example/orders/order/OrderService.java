@@ -19,6 +19,7 @@ import java.time.OffsetDateTime;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -32,20 +33,24 @@ public class OrderService {
 
     /** orders.amount is NUMERIC(19,4), like the payment service's. */
     private static final int AMOUNT_SCALE = 4;
+    private static final int AMOUNT_INTEGER_DIGITS = 15;
     private static final int MAX_QUANTITY = 1_000_000;
 
     private final OrderRepository orders;
+    private final PriceRepository prices;
     private final InterventionRepository interventions;
     private final SagaCommands commands;
     private final SagaProperties properties;
     private final SagaMetrics metrics;
 
     public OrderService(OrderRepository orders,
+                        PriceRepository prices,
                         InterventionRepository interventions,
                         SagaCommands commands,
                         SagaProperties properties,
                         SagaMetrics metrics) {
         this.orders = orders;
+        this.prices = prices;
         this.interventions = interventions;
         this.commands = commands;
         this.properties = properties;
@@ -53,23 +58,32 @@ public class OrderService {
     }
 
     /**
-     * Places an order for the caller, once per idempotency key. The same key with the same request returns the existing
-     * order, so a client can retry a request whose response it lost; the same key with a different request is refused.
-     * Keys are the caller's own: another caller's use of the same key has nothing to do with this one.
+     * Places an order for the caller, once per idempotency key, at the prices of this moment. The same key with the same request
+     * returns the existing order, so a client can retry a request whose response it lost, even if the prices have changed; the
+     * same key with a different request is refused. Keys are the caller's own: another caller's use of the same key has nothing to
+     * do with this one.
      */
     @Transactional
     public OrderResponse place(Caller caller, CreateOrderRequest request, String idempotencyKey) {
-        if (!CurrencyDecimals.allow(request.amount(), request.currency())) {
-            throw new InvalidOrderException("The amount " + request.amount().toPlainString() + " is not possible in " + request.currency()
-                    + ": it has too many decimals, or the currency is not a known one");
+        if (request.amount() != null && !CurrencyDecimals.allow(request.amount(), request.currency())) {
+            throw InvalidOrderException.impossibleAmount(request.amount(), request.currency());
         }
         List<OrderItem> items = merge(request.items());
-        BigDecimal amount = request.amount().setScale(AMOUNT_SCALE);
-        String fingerprint = fingerprint(request.currency(), amount, items);
+        String fingerprint = fingerprint(request.currency(), request.amount(), items);
 
         if (orders.existsWithoutOwner(idempotencyKey)) {
             // Used before keys belonged to a caller. This may be a late retry or somebody else, and nothing can tell which.
             throw new IdempotencyKeyReusedException(idempotencyKey);
+        }
+        Optional<Order> existing = orders.findByIdempotencyKey(caller.subject(), idempotencyKey);
+        if (existing.isPresent()) {
+            return replay(existing.get(), fingerprint);
+        }
+
+        List<PricedItem> priced = price(items, request.currency());
+        BigDecimal amount = total(priced);
+        if (request.amount() != null && request.amount().compareTo(amount) != 0) {
+            throw new PriceChangedException(request.amount(), CurrencyDecimals.shown(amount, request.currency()), request.currency());
         }
 
         OffsetDateTime now = MessagingTime.now();
@@ -77,19 +91,42 @@ public class OrderService {
                 now, now.plus(properties.timeouts().payment()));
 
         if (!orders.insert(order)) {
-            // The key is taken. The first request has committed (a concurrent one made this insert wait for it).
-            Order existing = orders.findByIdempotencyKey(caller.subject(), idempotencyKey)
-                    .orElseThrow(() -> new IllegalStateException("Idempotency key " + idempotencyKey + " is taken but its order cannot be read"));
-            if (!existing.fingerprint().equals(fingerprint)) {
-                throw new IdempotencyKeyReusedException(idempotencyKey);
-            }
-            return OrderResponse.of(existing, orders.items(existing.id()));
+            // A concurrent request took the key after the look above. It has committed: this insert waited for it.
+            return replay(orders.findByIdempotencyKey(caller.subject(), idempotencyKey)
+                    .orElseThrow(() -> new IllegalStateException("Idempotency key " + idempotencyKey + " is taken but its order cannot be read")), fingerprint);
         }
 
-        orders.insertItems(order.id(), items);
+        orders.insertItems(order.id(), priced);
         commands.authorizePayment(order);
         metrics.placed();
-        return OrderResponse.of(order, items);
+        return OrderResponse.of(order, priced);
+    }
+
+    private OrderResponse replay(Order existing, String fingerprint) {
+        if (!existing.fingerprint().equals(fingerprint)) {
+            throw new IdempotencyKeyReusedException(existing.idempotencyKey());
+        }
+        return OrderResponse.of(existing, orders.pricedItems(existing.id()));
+    }
+
+    private List<PricedItem> price(List<OrderItem> items, String currency) {
+        Map<String, BigDecimal> unitPrices = prices.current(items.stream().map(OrderItem::sku).toList(), currency);
+        List<String> unpriced = items.stream().map(OrderItem::sku).filter(sku -> !unitPrices.containsKey(sku)).toList();
+        if (!unpriced.isEmpty()) {
+            throw new InvalidOrderException("Not sold in " + currency + ": " + String.join(", ", unpriced));
+        }
+        return items.stream().map(item -> new PricedItem(item.sku(), item.quantity(), unitPrices.get(item.sku()))).toList();
+    }
+
+    private static BigDecimal total(List<PricedItem> items) {
+        BigDecimal total = items.stream()
+                .map(item -> item.unitPrice().multiply(BigDecimal.valueOf(item.quantity())))
+                .reduce(BigDecimal.ZERO, BigDecimal::add)
+                .setScale(AMOUNT_SCALE);
+        if (total.precision() - total.scale() > AMOUNT_INTEGER_DIGITS) {
+            throw new InvalidOrderException("The order costs more than can be charged at once");
+        }
+        return total;
     }
 
     /**
@@ -101,13 +138,13 @@ public class OrderService {
         Order order = orders.findById(id)
                 .filter(found -> caller.subject().equals(found.owner()) || caller.has("orders:operate"))
                 .orElseThrow(() -> new OrderNotFoundException(id));
-        return OrderResponse.of(order, orders.items(id));
+        return OrderResponse.of(order, orders.pricedItems(id));
     }
 
     @Transactional(readOnly = true)
     public List<OrderResponse> listByStatus(OrderStatus status, int limit) {
         List<Order> found = orders.findByStatus(status, limit);
-        Map<UUID, List<OrderItem>> items = orders.itemsOf(found.stream().map(Order::id).toList());
+        Map<UUID, List<PricedItem>> items = orders.itemsOf(found.stream().map(Order::id).toList());
         return found.stream()
                 .map(order -> OrderResponse.of(order, items.getOrDefault(order.id(), List.of())))
                 .toList();
@@ -144,7 +181,7 @@ public class OrderService {
 
     /** Identifies the request, so a reused idempotency key with a different request can be told from a retry. */
     private static String fingerprint(String currency, BigDecimal amount, List<OrderItem> items) {
-        String canonical = currency + "|" + amount.toPlainString() + "|"
+        String canonical = currency + "|" + (amount == null ? "" : amount.setScale(AMOUNT_SCALE).toPlainString()) + "|"
                 + items.stream().map(item -> item.sku() + ":" + item.quantity()).collect(Collectors.joining(","));
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(canonical.getBytes(StandardCharsets.UTF_8)));

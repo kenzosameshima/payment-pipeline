@@ -12,6 +12,9 @@ class AccessConfig {
     @Bean
     AccessRules accessRules() {
         return new AccessRules()
+                // Not orders:operate: who can refund an order should not also be able to decide what it costs.
+                .allow(HttpMethod.PUT, "/api/v1/prices/{sku}/{currency}", "prices:operate")
+                .allow(HttpMethod.GET, "/api/v1/prices/{sku}", "orders:write", "orders:read", "prices:operate")
                 .allow(HttpMethod.POST, "/api/v1/orders", "orders:write")
                 .allow(HttpMethod.GET, "/api/v1/orders", "orders:operate")
                 // The first rule that matches decides, and /{id} would match this one too.

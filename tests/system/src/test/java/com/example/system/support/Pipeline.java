@@ -12,6 +12,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.PrintStream;
 import java.io.UncheckedIOException;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -165,6 +166,12 @@ public final class Pipeline implements AutoCloseable {
     }
 
     // ---- the APIs --------------------------------------------------------------------------------------------
+
+    /** What a unit costs from now on, in USD. */
+    void setPrice(String sku, BigDecimal unitPrice) {
+        Http.send("PUT", orders.url() + "/api/v1/prices/" + sku + "/USD", token("prices:operate"),
+                Map.of("unitPrice", unitPrice.toPlainString()), Map.of()).expect(200);
+    }
 
     /** Places an order and returns it as the service accepted it. */
     JsonNode placeOrder(String sku, int quantity, String amount, String idempotencyKey) {

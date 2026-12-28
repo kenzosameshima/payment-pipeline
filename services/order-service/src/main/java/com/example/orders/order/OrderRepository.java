@@ -68,16 +68,22 @@ public class OrderRepository {
                 .update() == 1;
     }
 
-    public void insertItems(UUID orderId, List<OrderItem> items) {
-        for (OrderItem item : items) {
-            jdbc.sql("INSERT INTO order_items (order_id, sku, quantity) VALUES (:orderId, :sku, :quantity)")
+    public void insertItems(UUID orderId, List<PricedItem> items) {
+        for (PricedItem item : items) {
+            jdbc.sql("INSERT INTO order_items (order_id, sku, quantity, unit_price) VALUES (:orderId, :sku, :quantity, :unitPrice)")
                     .param("orderId", orderId)
                     .param("sku", item.sku())
                     .param("quantity", item.quantity())
+                    .param("unitPrice", item.unitPrice())
                     .update();
         }
     }
 
+    public List<PricedItem> pricedItems(UUID orderId) {
+        return itemsOf(List.of(orderId)).getOrDefault(orderId, List.of());
+    }
+
+    /** What the inventory has to know: it is not told what anything costs. */
     public List<OrderItem> items(UUID orderId) {
         return jdbc.sql("SELECT sku, quantity FROM order_items WHERE order_id = :orderId ORDER BY sku")
                 .param("orderId", orderId)
@@ -86,19 +92,19 @@ public class OrderRepository {
     }
 
     /** The items of several orders in one query, for listings. An order with no items is absent from the map. */
-    public Map<UUID, List<OrderItem>> itemsOf(Collection<UUID> orderIds) {
+    public Map<UUID, List<PricedItem>> itemsOf(Collection<UUID> orderIds) {
         if (orderIds.isEmpty()) {
             return Map.of();
         }
-        return jdbc.sql("SELECT order_id, sku, quantity FROM order_items WHERE order_id IN (:orderIds) ORDER BY sku")
+        return jdbc.sql("SELECT order_id, sku, quantity, unit_price FROM order_items WHERE order_id IN (:orderIds) ORDER BY sku")
                 .param("orderIds", orderIds)
                 .query(ItemRow.class)
                 .list().stream()
                 .collect(Collectors.groupingBy(ItemRow::orderId,
-                        Collectors.mapping(row -> new OrderItem(row.sku(), row.quantity()), Collectors.toList())));
+                        Collectors.mapping(row -> new PricedItem(row.sku(), row.quantity(), row.unitPrice()), Collectors.toList())));
     }
 
-    private record ItemRow(UUID orderId, String sku, int quantity) {
+    private record ItemRow(UUID orderId, String sku, int quantity, BigDecimal unitPrice) {
     }
 
     public Optional<Order> findById(UUID id) {

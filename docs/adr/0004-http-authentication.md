@@ -30,9 +30,10 @@ probes that ask for it have no token; the metrics need `metrics:read`.
 
 | Scope | Allows |
 |-------|--------|
-| `orders:write` | Placing an order |
+| `orders:write` | Placing an order, reading prices |
 | `orders:read` | Reading one's own orders |
 | `orders:operate` | Reading any order, listing orders by status, exporting them all, retrying or resolving an order that needs attention, refunding a paid one and reading what operators did |
+| `prices:operate` | Setting what things cost |
 | `payments:write` | Creating a payment, authorizing one's own |
 | `payments:operate` | Settling or refunding a payment, authorizing anybody's, exporting them all |
 | `stock:read` | Reading stock |

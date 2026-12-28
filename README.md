@@ -90,18 +90,20 @@ The services see the public key only, and do not start without it. If you starte
 | Redpanda Console | http://localhost:8089 |
 | Kafka bootstrap (from the host) | `localhost:19092` |
 
-Try it: stock some items, then place an order and watch it move. Alice is a customer and Olga works here; a token lasts 15
+Try it: stock and price some items, then place an order and watch it move. Alice is a customer and Olga works here; a token lasts 15
 minutes.
 
 ```bash
 ALICE=$(scripts/dev-token.sh alice orders:write orders:read)
-OLGA=$(scripts/dev-token.sh olga stock:operate ledger:read orders:operate metrics:read)
+OLGA=$(scripts/dev-token.sh olga stock:operate prices:operate ledger:read orders:operate metrics:read)
 
 curl -X PUT localhost:8082/api/v1/stock/WIDGET-1 -H "Authorization: Bearer $OLGA" \
   -H 'Content-Type: application/json' -d '{"available": 10}'
+curl -X PUT localhost:8083/api/v1/prices/WIDGET-1/USD -H "Authorization: Bearer $OLGA" \
+  -H 'Content-Type: application/json' -d '{"unitPrice": "62.75"}'
 curl -X POST localhost:8083/api/v1/orders -H "Authorization: Bearer $ALICE" \
   -H 'Content-Type: application/json' -H 'Idempotency-Key: demo-1' \
-  -d '{"items":[{"sku":"WIDGET-1","quantity":2}],"amount":"125.50","currency":"USD"}'
+  -d '{"items":[{"sku":"WIDGET-1","quantity":2}],"currency":"USD"}'
 curl -H "Authorization: Bearer $ALICE" localhost:8083/api/v1/orders/<id>       # AWAITING_PAYMENT ... CONFIRMED
 curl -H "Authorization: Bearer $OLGA" localhost:8081/api/v1/ledger/balances    # the settled payment appears here
 curl -X POST localhost:8083/api/v1/orders/<id>/refund -H "Authorization: Bearer $OLGA" \

@@ -3,6 +3,7 @@ package com.example.orders.api;
 import com.example.httpsecurity.test.TestTokens;
 import com.example.orders.OrderServiceApplication;
 import com.example.orders.support.PostgresTestConfig;
+import com.example.orders.support.Prices;
 import com.jayway.jsonpath.JsonPath;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -51,6 +52,11 @@ class OrderAccessTest {
     private TestRestTemplate alice;
     private TestRestTemplate bob;
     private TestRestTemplate operator;
+
+    @BeforeEach
+    void setPrices() {
+        Prices.set(jdbc, "WIDGET-1", "USD", "62.75");
+    }
 
     @BeforeEach
     void callers() {

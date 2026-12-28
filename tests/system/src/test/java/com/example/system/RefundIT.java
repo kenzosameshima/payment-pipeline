@@ -22,7 +22,7 @@ class RefundIT {
     void aConfirmedOrderIsRefundedAndItsStockReturned(Pipeline pipeline) {
         Orders orders = new Orders(pipeline, 10);
         String returned = orders.place(2, "125.50");
-        String kept = orders.place(3, "80");
+        String kept = orders.place(3, "81");
         orders.assertConsistent();
 
         orders.refund(returned);

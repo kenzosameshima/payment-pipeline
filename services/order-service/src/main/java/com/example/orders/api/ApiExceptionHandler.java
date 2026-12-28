@@ -4,6 +4,7 @@ import com.example.orders.order.IdempotencyKeyReusedException;
 import com.example.orders.order.InterventionRefusedException;
 import com.example.orders.order.InvalidOrderException;
 import com.example.orders.order.OrderNotFoundException;
+import com.example.orders.order.PriceChangedException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -26,6 +27,15 @@ class ApiExceptionHandler {
     @ExceptionHandler(IdempotencyKeyReusedException.class)
     ProblemDetail keyReused(IdempotencyKeyReusedException ex) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, ex.getMessage());
+    }
+
+    /** Says what the order costs now, so that the client can show it and ask again. */
+    @ExceptionHandler(PriceChangedException.class)
+    ProblemDetail priceChanged(PriceChangedException ex) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, ex.getMessage());
+        problem.setTitle("Price changed");
+        problem.setProperty("amount", ex.amount().toPlainString());
+        return problem;
     }
 
     @ExceptionHandler(InterventionRefusedException.class)
