@@ -16,6 +16,7 @@ import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.utility.MountableFile;
 
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -33,8 +34,8 @@ import java.util.stream.Collectors;
 import static org.awaitility.Awaitility.await;
 
 /**
- * The Redpanda broker, started as in docker-compose.yml, with the users and permissions of kafka/setup.sh, and what can be seen
- * and done on it as its superuser.
+ * The Redpanda broker, started as in docker-compose.yml, with a certificate of scripts/dev-certs.sh and the users and permissions
+ * of kafka/setup.sh, and what can be seen and done on it as its superuser.
  */
 public final class Broker {
 
@@ -50,19 +51,38 @@ public final class Broker {
     private static final String SUPERUSER = "admin";
     private static final List<String> USERS = List.of("order-service", "payment-service", "inventory-service", "ledger-service", "operator");
 
+    /** The script runs in the container, which has what it needs. The broker's private key never leaves it. */
+    private static final String CERTIFICATES = "/tmp/certs";
+    private static final String AUTHORITY = CERTIFICATES + "/ca.pem";
+    private static final String CERTIFICATE = "enabled: true, cert_file: " + CERTIFICATES + "/broker.pem, key_file: "
+            + CERTIFICATES + "/broker-key.pem";
+
     private final int port = Ports.free();
+    private final Path authority = Path.of("target", "broker-ca.pem");
     private final GenericContainer<?> container;
     private Admin admin;
 
     Broker() {
         container = new GenericContainer<>("docker.redpanda.com/redpandadata/redpanda:v24.2.7")
+                // Making the certificates again does nothing, so the broker keeps its own when it comes back after a crash.
+                .withCreateContainerCmdModifier(create -> create.withEntrypoint(
+                        "bash", "-c", "bash /scripts/dev-certs.sh " + CERTIFICATES + " && exec rpk \"$@\"", "rpk"))
                 .withCommand("redpanda", "start", "--smp=1", "--memory=512M", "--overprovisioned", "--node-id=0",
                         "--kafka-addr=internal://0.0.0.0:9092,external://0.0.0.0:19092",
-                        "--advertise-kafka-addr=internal://127.0.0.1:9092,external://" + address())
+                        "--advertise-kafka-addr=internal://localhost:9092,external://" + address(),
+                        "--set", "redpanda.kafka_api_tls=[{name: internal, " + CERTIFICATE + "}, {name: external, " + CERTIFICATE + "}]",
+                        "--set", "redpanda.admin_api_tls=[{" + CERTIFICATE + "}]")
                 .withEnv("RP_BOOTSTRAP_USER", SUPERUSER + ":" + password(SUPERUSER) + ":SCRAM-SHA-256")
                 .withEnv("RPK_USER", SUPERUSER)
                 .withEnv("RPK_PASS", password(SUPERUSER))
                 .withEnv("RPK_SASL_MECHANISM", "SCRAM-SHA-256")
+                .withEnv("RPK_BROKERS", "localhost:9092")
+                .withEnv("RPK_ADMIN_HOSTS", "localhost:9644")
+                .withEnv("RPK_TLS_ENABLED", "true")
+                .withEnv("RPK_TLS_CA", AUTHORITY)
+                .withEnv("RPK_ADMIN_TLS_ENABLED", "true")
+                .withEnv("RPK_ADMIN_TLS_CA", AUTHORITY)
+                .withCopyFileToContainer(MountableFile.forHostPath("../../scripts/dev-certs.sh"), "/scripts/dev-certs.sh")
                 .withCopyFileToContainer(MountableFile.forHostPath("../../kafka/bootstrap.yaml"), "/etc/redpanda/.bootstrap.yaml")
                 .withCopyFileToContainer(MountableFile.forHostPath("../../kafka/setup.sh"), "/kafka/setup.sh")
                 .withExposedPorts(19092)
@@ -79,6 +99,7 @@ public final class Broker {
     }
 
     void configure() {
+        container.copyFileFromContainer(AUTHORITY, authority.toString());
         try {
             List<String> command = new ArrayList<>(List.of("env"));
             USERS.forEach(user -> command.add(user.toUpperCase(Locale.ROOT).replace('-', '_') + "_PASSWORD=" + password(user)));
@@ -96,11 +117,13 @@ public final class Broker {
         admin = Admin.create(clientOf(SUPERUSER));
     }
 
-    /** What a service needs to log in as itself, as in docker-compose.yml. */
+    /** What a service needs to trust the broker and log in as itself, as in docker-compose.yml. */
     Map<String, String> settingsOf(String service) {
         return Map.of(
                 "SPRING_KAFKA_BOOTSTRAP_SERVERS", address(),
-                "SPRING_KAFKA_SECURITY_PROTOCOL", "SASL_PLAINTEXT",
+                "SPRING_KAFKA_SECURITY_PROTOCOL", "SASL_SSL",
+                "SPRING_KAFKA_SSL_TRUSTSTORETYPE", "PEM",
+                "SPRING_KAFKA_SSL_TRUSTSTORELOCATION", authority.toUri().toString(),
                 "SPRING_KAFKA_PROPERTIES_SASL_MECHANISM", "SCRAM-SHA-256",
                 "SPRING_KAFKA_PROPERTIES_SASL_JAAS_CONFIG", login(service));
     }
@@ -109,7 +132,9 @@ public final class Broker {
     public Map<String, Object> clientOf(String user) {
         return Map.of(
                 "bootstrap.servers", address(),
-                "security.protocol", "SASL_PLAINTEXT",
+                "security.protocol", "SASL_SSL",
+                "ssl.truststore.type", "PEM",
+                "ssl.truststore.location", authority.toAbsolutePath().toString(),
                 "sasl.mechanism", "SCRAM-SHA-256",
                 "sasl.jaas.config", login(user));
     }

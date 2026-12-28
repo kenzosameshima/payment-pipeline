@@ -16,6 +16,7 @@ The Maven wrapper at the repository root (`./mvnw`) is used for builds; no globa
 From the repository root:
 
 ```bash
+scripts/dev-token.sh --keys && scripts/dev-certs.sh      # make the local key pair and the broker's certificate, if there are none
 docker compose up --build
 ```
 
@@ -37,9 +38,11 @@ The API starts on `http://localhost:8080` and PostgreSQL is configured automatic
    ```
 
    Without a broker the API works, but no command arrives and no event leaves. To use the one of the local stack, start it with
-   `docker compose up -d redpanda-setup` and log in to it as this service, before the last command above:
+   `scripts/dev-certs.sh` and `docker compose up -d redpanda-setup`. Trust its certificate and log in to it as this service, before the
+   last command above:
    ```bash
-   export SPRING_KAFKA_SECURITY_PROTOCOL=SASL_PLAINTEXT SPRING_KAFKA_PROPERTIES_SASL_MECHANISM=SCRAM-SHA-256
+   export SPRING_KAFKA_SECURITY_PROTOCOL=SASL_SSL SPRING_KAFKA_PROPERTIES_SASL_MECHANISM=SCRAM-SHA-256
+   export SPRING_KAFKA_SSL_TRUSTSTORETYPE=PEM SPRING_KAFKA_SSL_TRUSTSTORELOCATION=file:../../.dev-certs/ca.pem
    export SPRING_KAFKA_PROPERTIES_SASL_JAAS_CONFIG='org.apache.kafka.common.security.scram.ScramLoginModule required username="payment-service" password="payment_kafka_pass";'
    ```
 

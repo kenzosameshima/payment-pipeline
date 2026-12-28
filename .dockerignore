@@ -8,3 +8,4 @@ docs
 .env
 .DS_Store
 .dev-keys
+.dev-certs

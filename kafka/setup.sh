@@ -2,9 +2,9 @@
 # Makes the topics, one user per service and what each may do. Everything else is refused. It can be run again: it adds what is
 # missing and sets the passwords, but takes no permission away.
 #
-# Needs rpk, logged in as a superuser (RPK_BROKERS, RPK_ADMIN_HOSTS, RPK_USER, RPK_PASS, RPK_SASL_MECHANISM), and the passwords of
-# the users: ORDER_SERVICE_PASSWORD, PAYMENT_SERVICE_PASSWORD, INVENTORY_SERVICE_PASSWORD, LEDGER_SERVICE_PASSWORD,
-# OPERATOR_PASSWORD.
+# Needs rpk, logged in as a superuser (RPK_BROKERS, RPK_ADMIN_HOSTS, RPK_USER, RPK_PASS, RPK_SASL_MECHANISM) and trusting the broker's
+# certificate (RPK_TLS_ENABLED, RPK_TLS_CA, RPK_ADMIN_TLS_ENABLED, RPK_ADMIN_TLS_CA), and the passwords of the users:
+# ORDER_SERVICE_PASSWORD, PAYMENT_SERVICE_PASSWORD, INVENTORY_SERVICE_PASSWORD, LEDGER_SERVICE_PASSWORD, OPERATOR_PASSWORD.
 set -euo pipefail
 
 topics=(payment.commands payment.events inventory.commands inventory.events)

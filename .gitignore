@@ -45,3 +45,6 @@ Thumbs.db
 
 # The key pair scripts/dev-token.sh makes for the local stack
 .dev-keys/
+
+# The certificates scripts/dev-certs.sh makes for the local broker
+.dev-certs/
