@@ -6,6 +6,7 @@ How to watch the local stack, and what to do about each alert.
 
 ```bash
 scripts/dev-token.sh --keys     # once
+scripts/dev-certs.sh            # once a year
 docker compose -f docker-compose.yml -f docker-compose.observability.yml up --build
 ```
 

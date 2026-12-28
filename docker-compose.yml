@@ -24,9 +24,21 @@ x-migration-settings: &migration-settings
   FLYWAY_LOCATIONS: filesystem:/flyway/migrations,filesystem:/flyway/callbacks
   FLYWAY_CONNECT_RETRIES: 10
 
-# How a service logs in to the broker. Its user and password are its own; what it may do there is in kafka/setup.sh.
+# Who signed the broker's certificate, for everything that connects to it. scripts/dev-certs.sh makes both, on this machine only; run
+# it before the first "docker compose up". The broker's private key goes to the broker and to nobody else.
+x-broker-ca: &broker-ca
+  type: bind
+  source: ./.dev-certs/ca.pem
+  target: /run/certs/ca.pem
+  read_only: true
+  bind:
+    create_host_path: false
+
+# How a service logs in to the broker, over TLS. Its user and password are its own; what it may do there is in kafka/setup.sh.
 x-kafka-login: &kafka-login
-  SPRING_KAFKA_SECURITY_PROTOCOL: SASL_PLAINTEXT
+  SPRING_KAFKA_SECURITY_PROTOCOL: SASL_SSL
+  SPRING_KAFKA_SSL_TRUSTSTORETYPE: PEM
+  SPRING_KAFKA_SSL_TRUSTSTORELOCATION: file:/run/certs/ca.pem
   SPRING_KAFKA_PROPERTIES_SASL_MECHANISM: SCRAM-SHA-256
 
 # For rpk. Only the broker's own container and the step that sets it up have it.
@@ -34,6 +46,10 @@ x-broker-admin: &broker-admin
   RPK_USER: admin
   RPK_PASS: admin_pass
   RPK_SASL_MECHANISM: SCRAM-SHA-256
+  RPK_TLS_ENABLED: "true"
+  RPK_TLS_CA: /run/certs/ca.pem
+  RPK_ADMIN_TLS_ENABLED: "true"
+  RPK_ADMIN_TLS_CA: /run/certs/ca.pem
 
 services:
   postgres:
@@ -105,6 +121,8 @@ services:
   # Kafka-compatible broker; single node, no JVM, light enough for a laptop.
   redpanda:
     image: docker.redpanda.com/redpandadata/redpanda:v24.2.7
+    # The image's own entrypoint splits arguments at spaces.
+    entrypoint: ["rpk"]
     command:
       - redpanda
       - start
@@ -114,12 +132,30 @@ services:
       - --node-id=0
       - --kafka-addr=internal://0.0.0.0:9092,external://0.0.0.0:19092
       - --advertise-kafka-addr=internal://redpanda:9092,external://localhost:19092
+      # The admin API too: rpk sends the passwords of new users through it.
+      - --set
+      - "redpanda.kafka_api_tls=[
+        {name: internal, enabled: true, cert_file: /run/certs/broker.pem, key_file: /run/certs/broker-key.pem},
+        {name: external, enabled: true, cert_file: /run/certs/broker.pem, key_file: /run/certs/broker-key.pem}]"
+      - --set
+      - "redpanda.admin_api_tls=[{enabled: true, cert_file: /run/certs/broker.pem, key_file: /run/certs/broker-key.pem}]"
     environment:
       RP_BOOTSTRAP_USER: admin:admin_pass:SCRAM-SHA-256
       <<: *broker-admin
+      # The certificate is for this name, not for the address rpk would use by itself.
+      RPK_BROKERS: localhost:9092
+      RPK_ADMIN_HOSTS: localhost:9644
     configs:
       - source: redpanda-bootstrap
         target: /etc/redpanda/.bootstrap.yaml
+    volumes:
+      - *broker-ca
+      - <<: *broker-ca
+        source: ./.dev-certs/broker.pem
+        target: /run/certs/broker.pem
+      - <<: *broker-ca
+        source: ./.dev-certs/broker-key.pem
+        target: /run/certs/broker-key.pem
     ports:
       - "19092:19092"
     healthcheck:
@@ -143,6 +179,7 @@ services:
       OPERATOR_PASSWORD: operator_kafka_pass
     volumes:
       - ./kafka:/kafka:ro
+      - *broker-ca
     depends_on:
       redpanda:
         condition: service_healthy
@@ -155,6 +192,10 @@ services:
       KAFKA_SASL_MECHANISM: SCRAM-SHA-256
       KAFKA_SASL_USERNAME: operator
       KAFKA_SASL_PASSWORD: operator_kafka_pass
+      KAFKA_TLS_ENABLED: "true"
+      KAFKA_TLS_CAFILEPATH: /run/certs/ca.pem
+    volumes:
+      - *broker-ca
     ports:
       # It asks nobody to log in and can publish to every topic, so it is open to this machine only.
       - "127.0.0.1:8089:8080"
@@ -200,6 +241,7 @@ services:
       - "8080:8080"
     volumes:
       - *token-key
+      - *broker-ca
     environment:
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/payments
       SPRING_DATASOURCE_USERNAME: payments_app
@@ -246,6 +288,7 @@ services:
       - "8081:8081"
     volumes:
       - *token-key
+      - *broker-ca
     environment:
       SPRING_DATASOURCE_URL: jdbc:postgresql://ledger-postgres:5432/ledger
       SPRING_DATASOURCE_USERNAME: ledger_app
@@ -291,6 +334,7 @@ services:
       - "8082:8082"
     volumes:
       - *token-key
+      - *broker-ca
     environment:
       SPRING_DATASOURCE_URL: jdbc:postgresql://inventory-postgres:5432/inventory
       SPRING_DATASOURCE_USERNAME: inventory_app
@@ -336,6 +380,7 @@ services:
       - "8083:8083"
     volumes:
       - *token-key
+      - *broker-ca
     environment:
       SPRING_DATASOURCE_URL: jdbc:postgresql://order-postgres:5432/orders
       SPRING_DATASOURCE_USERNAME: order_app

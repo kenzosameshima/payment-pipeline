@@ -12,6 +12,8 @@ import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.errors.AuthorizationException;
 import org.apache.kafka.common.errors.GroupAuthorizationException;
 import org.apache.kafka.common.errors.SaslAuthenticationException;
+import org.apache.kafka.common.errors.SslAuthenticationException;
+import org.apache.kafka.common.errors.TimeoutException;
 import org.apache.kafka.common.errors.TopicAuthorizationException;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.apache.kafka.common.serialization.StringSerializer;
@@ -20,12 +22,15 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
+import java.security.cert.CertPathBuilderException;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** What somebody could do on the broker who has taken over a service. That the services can do their work, every other test shows. */
@@ -91,8 +96,9 @@ class BrokerRightsIT {
 
     @Test
     void nobodyGetsInWithoutLoggingIn(Pipeline pipeline) {
-        Map<String, Object> settings = Map.of("bootstrap.servers", pipeline.broker().clientOf("operator").get("bootstrap.servers"),
-                "default.api.timeout.ms", 5000, "request.timeout.ms", 4000);
+        Map<String, Object> settings = withShortTimeouts(client(pipeline, "operator"));
+        settings.keySet().removeIf(setting -> setting.startsWith("sasl."));
+        settings.put("security.protocol", "SSL");
         try (Admin admin = Admin.create(settings)) {
             assertThatThrownBy(() -> admin.listTopics().names().get(20, TimeUnit.SECONDS)).isInstanceOf(Exception.class);
         }
@@ -100,6 +106,44 @@ class BrokerRightsIT {
         Orders orders = new Orders(pipeline, 10);
         orders.place(1, "12.50");
         orders.assertConsistent();
+    }
+
+    @Test
+    void aClientThatDoesNotEncryptIsRefused(Pipeline pipeline) throws Exception {
+        Map<String, Object> settings = withShortTimeouts(client(pipeline, "operator"));
+        assertGetsIn(settings);
+
+        settings.put("security.protocol", "SASL_PLAINTEXT");
+        // The broker hangs up without an answer that such a client would understand, so all it sees is that nobody answers.
+        assertThatThrownBy(() -> listTopics(settings)).hasCauseInstanceOf(TimeoutException.class);
+    }
+
+    @Test
+    void aClientThatDoesNotTrustTheAuthorityDoesNotLogIn(Pipeline pipeline) throws Exception {
+        Map<String, Object> settings = withShortTimeouts(client(pipeline, "operator"));
+        assertGetsIn(settings);
+
+        // What is left are the authorities that Java trusts by itself.
+        settings.keySet().removeIf(setting -> setting.startsWith("ssl.truststore."));
+        settings.put("security.protocol", "SASL_SSL");
+        assertThatThrownBy(() -> listTopics(settings)).hasCauseInstanceOf(SslAuthenticationException.class)
+                .hasRootCauseInstanceOf(CertPathBuilderException.class);
+    }
+
+    private static void assertGetsIn(Map<String, Object> settings) throws Exception {
+        assertThat(listTopics(settings)).contains("payment.commands");
+    }
+
+    private static Set<String> listTopics(Map<String, Object> settings) throws Exception {
+        try (Admin admin = Admin.create(settings)) {
+            return admin.listTopics().names().get(20, TimeUnit.SECONDS);
+        }
+    }
+
+    private static Map<String, Object> withShortTimeouts(Map<String, Object> settings) {
+        settings.put("default.api.timeout.ms", 5000);
+        settings.put("request.timeout.ms", 4000);
+        return settings;
     }
 
     private static Map<String, Object> client(Pipeline pipeline, String user) {

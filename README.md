@@ -61,6 +61,7 @@ the caller that made it, and so does an idempotency key. See [ADR 0004](docs/adr
 | `docs/operations.md` | How to watch the stack, find one order, and act on each alert |
 | `observability` | Alert rules with their tests, and the Grafana dashboard |
 | `scripts/dev-token.sh` | Mints tokens for the local stack, with a key pair it makes on first use |
+| `scripts/dev-certs.sh` | Makes the certificate of the local broker, and the authority that the services trust |
 | `docker-compose.observability.yml` | Adds Prometheus, Grafana and Jaeger to the local stack |
 | `docker-compose.yml` | The local stack: the four services, the payment provider simulator, their four PostgreSQL databases, Redpanda and Redpanda Console |
 
@@ -75,12 +76,20 @@ Prerequisites: JDK 21, Docker, and a Bash with `openssl` (Git Bash has both on W
 # make the key pair that local tokens are signed with (once; it stays on this machine, in .dev-keys/)
 scripts/dev-token.sh --keys
 
+# make the certificate of the local broker (once a year; it stays on this machine, in .dev-certs/)
+scripts/dev-certs.sh
+
 # start the whole stack
 docker compose up --build
 ```
 
 The services see the public key only, and do not start without it. If you started the stack before making the key, run
-`docker compose down`, then the two commands above.
+`docker compose down`, then the three commands above. The same goes for the broker's certificate: the services get the certificate
+of its authority, and only the broker sees its private key.
+
+If your stack is from before the broker spoke TLS, run `scripts/dev-certs.sh` and then `docker compose up --build`. The broker and
+the services get new containers; the databases, topics and messages stay. A Kafka client of your own needs the settings in the table.
+Do the same when the certificate has expired, with `docker compose up --force-recreate`.
 
 | What | Where |
 |------|-------|
@@ -90,7 +99,7 @@ The services see the public key only, and do not start without it. If you starte
 | Ledger balances | http://localhost:8081/api/v1/ledger/balances |
 | Inventory (stock) | http://localhost:8082/api/v1/stock |
 | Redpanda Console (from this machine only) | http://localhost:8089 |
-| Kafka bootstrap (from the host) | `localhost:19092`, with a user from `kafka/setup.sh` |
+| Kafka bootstrap (from the host) | `localhost:19092`, over TLS (`SASL_SSL`, trusting `.dev-certs/ca.pem`), with a user from `kafka/setup.sh` |
 
 Try it: stock and price some items, then place an order and watch it move. Alice is a customer and Olga works here; a token lasts 15
 minutes.

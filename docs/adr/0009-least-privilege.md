@@ -58,8 +58,14 @@ make themselves, so a misspelt name is an error.
   was so before, too.
 - **The operator can write to every topic,** because publishing a dead letter again is their work. The console itself asks for no
   login, so its port is open to the local machine only.
-- **Traffic to the broker is not encrypted,** in the local stack. SCRAM does not send the password, but messages can be read on
-  the way. A deployment uses `SASL_SSL`, which is only a setting.
+- **Traffic to the broker is encrypted, and its clients check who it is.** Both listeners and the admin API, through which `rpk`
+  sends the passwords of new users, speak only TLS, and a client compares the name in the certificate with the one it connected to.
+  The broker does not ask a client for a certificate: SCRAM says who that is. [`scripts/dev-certs.sh`](../../scripts/dev-certs.sh)
+  makes the certificate and its authority on each machine, and throws the authority's key away. A deployment brings its own, and
+  changes only settings.
+- **The local certificate lasts a year.** After that no service can reach the broker until the script has made a new one.
+- **The rest of the local stack is not encrypted:** the databases, the HTTP APIs, and the console's page, which is open to the local
+  machine only. The broker's schema registry and HTTP proxy, which nothing uses, have no TLS settings and do not answer.
 - **`kafka/setup.sh` adds and never takes away.** A permission that is removed from it has to be removed from a running broker too.
 - **`payment.events.DLT` has two writers,** the order service and the ledger. A dead letter's headers say which group gave up.
 
@@ -75,4 +81,5 @@ make themselves, so a misspelt name is an error.
 ## How it is verified
 
 `DatabaseRightsIT` tries, as each service's user, to change tables, turn off triggers and rewrite the past. `BrokerRightsIT` tries to
-write, read and manage what belongs to others. All other system tests run the services as those users, so a right that is missing fails them.
+write, read and manage what belongs to others, and to connect without encryption or without trusting the broker's certificate. All other
+system tests run the services as those users and over TLS, so a right that is missing fails them.
