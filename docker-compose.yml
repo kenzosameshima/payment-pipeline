@@ -14,6 +14,16 @@ x-token-key: &token-key
     # services then fail to start, and scripts/dev-token.sh clears it away.
     create_host_path: false
 
+# Brings a database up to date and gives the service's own user its rights (see database/), then ends. Only this step knows the
+# password of the database's owner; the services log in as a user who can read and write rows, and do not start before it is done.
+x-migrations: &migrations
+  image: flyway/flyway:11.20.3-alpine
+  command: migrate
+
+x-migration-settings: &migration-settings
+  FLYWAY_LOCATIONS: filesystem:/flyway/migrations,filesystem:/flyway/callbacks
+  FLYWAY_CONNECT_RETRIES: 10
+
 services:
   postgres:
     image: postgres:16-alpine
@@ -128,6 +138,22 @@ services:
       retries: 10
     restart: unless-stopped
 
+  payment-migrations:
+    <<: *migrations
+    environment:
+      <<: *migration-settings
+      FLYWAY_URL: jdbc:postgresql://postgres:5432/payments
+      FLYWAY_USER: payments_user
+      FLYWAY_PASSWORD: payments_pass
+      FLYWAY_PLACEHOLDERS_APP_USER: payments_app
+      FLYWAY_PLACEHOLDERS_APP_PASSWORD: payments_app_pass
+    volumes:
+      - ./services/payment-service/src/main/resources/db/migration:/flyway/migrations:ro
+      - ./database:/flyway/callbacks:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   payment-service:
     build:
       context: .
@@ -139,13 +165,14 @@ services:
     environment:
       <<: *token-settings
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/payments
-      SPRING_DATASOURCE_USERNAME: payments_user
-      SPRING_DATASOURCE_PASSWORD: payments_pass
+      SPRING_DATASOURCE_USERNAME: payments_app
+      SPRING_DATASOURCE_PASSWORD: payments_app_pass
+      SPRING_FLYWAY_ENABLED: "false"
       SPRING_KAFKA_BOOTSTRAP_SERVERS: redpanda:9092
       PAYMENTS_PROVIDER_BASE_URL: http://provider-simulator:8090
     depends_on:
-      postgres:
-        condition: service_healthy
+      payment-migrations:
+        condition: service_completed_successfully
       redpanda:
         condition: service_healthy
     healthcheck:
@@ -155,6 +182,22 @@ services:
       retries: 10
       start_period: 30s
     restart: unless-stopped
+
+  ledger-migrations:
+    <<: *migrations
+    environment:
+      <<: *migration-settings
+      FLYWAY_URL: jdbc:postgresql://ledger-postgres:5432/ledger
+      FLYWAY_USER: ledger_user
+      FLYWAY_PASSWORD: ledger_pass
+      FLYWAY_PLACEHOLDERS_APP_USER: ledger_app
+      FLYWAY_PLACEHOLDERS_APP_PASSWORD: ledger_app_pass
+    volumes:
+      - ./services/ledger-service/src/main/resources/db/migration:/flyway/migrations:ro
+      - ./database:/flyway/callbacks:ro
+    depends_on:
+      ledger-postgres:
+        condition: service_healthy
 
   ledger-service:
     build:
@@ -167,12 +210,13 @@ services:
     environment:
       <<: *token-settings
       SPRING_DATASOURCE_URL: jdbc:postgresql://ledger-postgres:5432/ledger
-      SPRING_DATASOURCE_USERNAME: ledger_user
-      SPRING_DATASOURCE_PASSWORD: ledger_pass
+      SPRING_DATASOURCE_USERNAME: ledger_app
+      SPRING_DATASOURCE_PASSWORD: ledger_app_pass
+      SPRING_FLYWAY_ENABLED: "false"
       SPRING_KAFKA_BOOTSTRAP_SERVERS: redpanda:9092
     depends_on:
-      ledger-postgres:
-        condition: service_healthy
+      ledger-migrations:
+        condition: service_completed_successfully
       redpanda:
         condition: service_healthy
     healthcheck:
@@ -182,6 +226,22 @@ services:
       retries: 10
       start_period: 30s
     restart: unless-stopped
+
+  inventory-migrations:
+    <<: *migrations
+    environment:
+      <<: *migration-settings
+      FLYWAY_URL: jdbc:postgresql://inventory-postgres:5432/inventory
+      FLYWAY_USER: inventory_user
+      FLYWAY_PASSWORD: inventory_pass
+      FLYWAY_PLACEHOLDERS_APP_USER: inventory_app
+      FLYWAY_PLACEHOLDERS_APP_PASSWORD: inventory_app_pass
+    volumes:
+      - ./services/inventory-service/src/main/resources/db/migration:/flyway/migrations:ro
+      - ./database:/flyway/callbacks:ro
+    depends_on:
+      inventory-postgres:
+        condition: service_healthy
 
   inventory-service:
     build:
@@ -194,12 +254,13 @@ services:
     environment:
       <<: *token-settings
       SPRING_DATASOURCE_URL: jdbc:postgresql://inventory-postgres:5432/inventory
-      SPRING_DATASOURCE_USERNAME: inventory_user
-      SPRING_DATASOURCE_PASSWORD: inventory_pass
+      SPRING_DATASOURCE_USERNAME: inventory_app
+      SPRING_DATASOURCE_PASSWORD: inventory_app_pass
+      SPRING_FLYWAY_ENABLED: "false"
       SPRING_KAFKA_BOOTSTRAP_SERVERS: redpanda:9092
     depends_on:
-      inventory-postgres:
-        condition: service_healthy
+      inventory-migrations:
+        condition: service_completed_successfully
       redpanda:
         condition: service_healthy
     healthcheck:
@@ -209,6 +270,22 @@ services:
       retries: 10
       start_period: 30s
     restart: unless-stopped
+
+  order-migrations:
+    <<: *migrations
+    environment:
+      <<: *migration-settings
+      FLYWAY_URL: jdbc:postgresql://order-postgres:5432/orders
+      FLYWAY_USER: order_user
+      FLYWAY_PASSWORD: order_pass
+      FLYWAY_PLACEHOLDERS_APP_USER: order_app
+      FLYWAY_PLACEHOLDERS_APP_PASSWORD: order_app_pass
+    volumes:
+      - ./services/order-service/src/main/resources/db/migration:/flyway/migrations:ro
+      - ./database:/flyway/callbacks:ro
+    depends_on:
+      order-postgres:
+        condition: service_healthy
 
   order-service:
     build:
@@ -221,8 +298,9 @@ services:
     environment:
       <<: *token-settings
       SPRING_DATASOURCE_URL: jdbc:postgresql://order-postgres:5432/orders
-      SPRING_DATASOURCE_USERNAME: order_user
-      SPRING_DATASOURCE_PASSWORD: order_pass
+      SPRING_DATASOURCE_USERNAME: order_app
+      SPRING_DATASOURCE_PASSWORD: order_app_pass
+      SPRING_FLYWAY_ENABLED: "false"
       SPRING_KAFKA_BOOTSTRAP_SERVERS: redpanda:9092
       # Shorter than the 30 s default so a stuck step shows up quickly when trying things out locally.
       SAGA_TIMEOUTS_PAYMENT: 20s
@@ -230,8 +308,8 @@ services:
       SAGA_TIMEOUTS_SETTLEMENT: 20s
       SAGA_TIMEOUTS_COMPENSATION: 20s
     depends_on:
-      order-postgres:
-        condition: service_healthy
+      order-migrations:
+        condition: service_completed_successfully
       redpanda:
         condition: service_healthy
     healthcheck:

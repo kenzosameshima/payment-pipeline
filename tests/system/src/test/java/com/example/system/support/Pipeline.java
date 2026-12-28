@@ -37,10 +37,10 @@ public final class Pipeline implements AutoCloseable {
     private static final Logger log = LoggerFactory.getLogger(Pipeline.class);
     private static final String READINESS = "/actuator/health/readiness";
 
-    private final Database orderDatabase = new Database("orders");
-    private final Database paymentDatabase = new Database("payments");
-    private final Database inventoryDatabase = new Database("inventory");
-    private final Database ledgerDatabase = new Database("ledger");
+    private final Database orderDatabase = new Database("orders", "order-service");
+    private final Database paymentDatabase = new Database("payments", "payment-service");
+    private final Database inventoryDatabase = new Database("inventory", "inventory-service");
+    private final Database ledgerDatabase = new Database("ledger", "ledger-service");
     private final Broker broker = new Broker();
 
     private final KeyPair keys = TestTokens.newKeyPair();
@@ -73,6 +73,7 @@ public final class Pipeline implements AutoCloseable {
         prepareFiles();
         reaper = new Reaper(logs.resolve("reaper.log").toFile());
         Startables.deepStart(Stream.concat(databases().stream().map(Database::container), Stream.of(broker.container()))).join();
+        databases().forEach(Database::migrate);
         broker.configure();
 
         int providerPort = Ports.free();
