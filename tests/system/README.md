@@ -38,6 +38,7 @@ started or killed. When a test fails, the end of each log is printed as well.
 | `RefundIT` (crash) | The provider has refunded payments, their answers are lost, and the payment service is killed before it knows | As for a capture: the intent is committed first, and asking again with the same key does not refund again |
 | `RefundIT` (cancelled) | The payment service dies after a capture nobody heard of, and an operator cancels the order while it is down. The void is refused, and the operator refunds the order | The order is not closed before the payment service has answered, and the saga remembers that the money was taken |
 | `DatabaseRightsIT` | Each service's database user tries to change tables, turn off triggers and rewrite the past | It owns nothing. See [ADR 0009](../../docs/adr/0009-least-privilege.md) |
+| `BrokerRightsIT` | Each service's broker user tries to write, read and manage what is not its own, and somebody comes without a login | The broker refuses whatever `kafka/setup.sh` does not allow |
 | `TraceIT` | Answers of the provider are lost, so calls are made again | Every message and provider operation of an order stores the same trace |
 | `ReconciliationIT` | A ledger entry is moved to a payment nobody knows, then put back | The [reconciliation](../../tools/reconciliation/README.md) reports the lost settlement and the entry without a payment |
 

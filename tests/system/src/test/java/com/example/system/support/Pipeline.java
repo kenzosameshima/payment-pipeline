@@ -116,7 +116,7 @@ public final class Pipeline implements AutoCloseable {
         int port = Ports.free();
         Map<String, String> settings = new HashMap<>(database.settings());
         settings.put("SERVER_PORT", String.valueOf(port));
-        settings.put("SPRING_KAFKA_BOOTSTRAP_SERVERS", broker.address());
+        settings.putAll(broker.settingsOf(name));
         settings.put("SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_PUBLICKEYLOCATION", publicKey.toUri().toString());
         settings.put("HTTPSECURITY_ISSUER", TestTokens.ISSUER);
         settings.putAll(more);

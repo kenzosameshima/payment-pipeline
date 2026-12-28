@@ -1,0 +1,21 @@
+# The broker's settings, read once, when its container is first started.
+
+# Every client logs in, and may do only what kafka/setup.sh allows its user. The user here is made from RP_BOOTSTRAP_USER.
+enable_sasl: true
+superusers: ["admin"]
+# Without this, whoever reaches the admin API can make users and turn the login off.
+admin_api_require_auth: true
+
+# Topics are made by kafka/setup.sh. A misspelt name is an error, not a new topic.
+auto_create_topics_enabled: false
+
+# By default this image acknowledges a message before it is on disk, so a crash of the broker could lose messages that the
+# outbox has already marked as published.
+write_caching_default: false
+
+# The image sets these for development by itself, but only if this file does not exist.
+fetch_reads_debounce_timeout: 10
+group_initial_rebalance_delay: 0
+group_topic_partitions: 3
+log_segment_size_min: 1
+storage_min_free_bytes: 10485760

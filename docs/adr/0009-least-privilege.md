@@ -9,6 +9,8 @@ one logged in to its database as the owner, who is a superuser in the local stac
 database refuses to change the ledger's journal and the histories of orders and payments, but the owner can turn that off. So
 one hole in one service was enough to change what happened and hide it.
 
+The broker asked nobody who they were. Whoever reached it could command a payment, or say that one had been made.
+
 ## Decision
 
 **Migrations are a step of their own.** A container runs Flyway as the owner of the database before the service starts, and
@@ -27,9 +29,24 @@ Flyway turned off.
 and grants them again, for whatever tables there are then, so a new table needs no line of its own. An append-only table is
 recognised by its trigger, whose function is called `refuse_..._change`, and a history by its name.
 
+**Everybody logs in to the broker, as themselves.** Each service has a user (SASL, SCRAM-SHA-256), and what is not allowed is
+refused. [`kafka/setup.sh`](../../kafka/setup.sh) is the whole list:
+
+| User | Writes | Reads, as its own group |
+|------|--------|-------------------------|
+| `order-service` | `payment.commands`, `inventory.commands` | `payment.events`, `inventory.events` |
+| `payment-service` | `payment.events` | `payment.commands` |
+| `inventory-service` | `inventory.events` | `inventory.commands` |
+| `ledger-service` | | `payment.events` |
+| `operator`, for the console | Every topic | Every topic and group |
+
+A service also writes the `.DLT` of each topic it reads. So only the order service can command, and only the payment service can
+say that money moved. A step of its own makes the topics, users and permissions before the services start. Topics no longer
+make themselves, so a misspelt name is an error.
+
 ## Consequences
 
-- **The two names above are a convention with consequences.** An append-only table with another trigger still refuses changes, but the
+- **How a trigger or a history is named decides the rights to its table.** An append-only table with another trigger still refuses changes, but the
   service keeps the right to try.
 - **A service that is started by itself still migrates,** as the owner, with the settings in its `application.yml`. That is for
   development and for the tests of one module. The local stack and the system tests use the restricted user.
@@ -39,9 +56,17 @@ recognised by its trigger, whose function is called `refuse_..._change`, and a h
 - **The passwords in `docker-compose.yml` are for development.** A deployment gets them from its secret store.
 - **A migration has to work with the version that is still running,** because it runs before the service is replaced. That
   was so before, too.
+- **The operator can write to every topic,** because publishing a dead letter again is their work. The console itself asks for no
+  login, so its port is open to the local machine only.
+- **Traffic to the broker is not encrypted,** in the local stack. SCRAM does not send the password, but messages can be read on
+  the way. A deployment uses `SASL_SSL`, which is only a setting.
+- **`kafka/setup.sh` adds and never takes away.** A permission that is removed from it has to be removed from a running broker too.
+- **`payment.events.DLT` has two writers,** the order service and the ledger. A dead letter's headers say which group gave up.
 
 ## Alternatives considered
 
+- **Signed messages.** Would prove who wrote a message even to somebody who does not trust the broker. Here everybody does, and
+  keys and their rotation are much to carry.
 - **Flyway in the service with a second user** (`spring.flyway.user`). One container fewer, but the service still holds the owner's
   password, which is what this is about.
 - **Row-level security.** Would limit which rows a service sees, but each service has a database of its own already.
@@ -49,5 +74,5 @@ recognised by its trigger, whose function is called `refuse_..._change`, and a h
 
 ## How it is verified
 
-`DatabaseRightsIT` tries, as each service's user, to change tables, turn off triggers and rewrite the past. All other system tests
-run the services as those users, so a right that is missing fails them.
+`DatabaseRightsIT` tries, as each service's user, to change tables, turn off triggers and rewrite the past. `BrokerRightsIT` tries to
+write, read and manage what belongs to others. All other system tests run the services as those users, so a right that is missing fails them.
