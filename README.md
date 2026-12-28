@@ -56,6 +56,7 @@ the caller that made it, and so does an idempotency key. See [ADR 0004](docs/adr
 | `tests/load` | Places orders at a steady rate and measures how long they take; with the bottleneck it found |
 | `contracts` | One example of every Kafka message, which producers and consumers are both tested against |
 | `database` | The rights of each service's database user, applied with the migrations |
+| `kafka` | The broker's settings, topics, users and what each user may do |
 | `docs/adr` | Architecture decision records |
 | `docs/operations.md` | How to watch the stack, find one order, and act on each alert |
 | `observability` | Alert rules with their tests, and the Grafana dashboard |
@@ -88,8 +89,8 @@ The services see the public key only, and do not start without it. If you starte
 | Payment provider simulator | http://localhost:8090 |
 | Ledger balances | http://localhost:8081/api/v1/ledger/balances |
 | Inventory (stock) | http://localhost:8082/api/v1/stock |
-| Redpanda Console | http://localhost:8089 |
-| Kafka bootstrap (from the host) | `localhost:19092` |
+| Redpanda Console (from this machine only) | http://localhost:8089 |
+| Kafka bootstrap (from the host) | `localhost:19092`, with a user from `kafka/setup.sh` |
 
 Try it: stock and price some items, then place an order and watch it move. Alice is a customer and Olga works here; a token lasts 15
 minutes.

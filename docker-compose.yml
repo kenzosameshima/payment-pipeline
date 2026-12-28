@@ -24,6 +24,17 @@ x-migration-settings: &migration-settings
   FLYWAY_LOCATIONS: filesystem:/flyway/migrations,filesystem:/flyway/callbacks
   FLYWAY_CONNECT_RETRIES: 10
 
+# How a service logs in to the broker. Its user and password are its own; what it may do there is in kafka/setup.sh.
+x-kafka-login: &kafka-login
+  SPRING_KAFKA_SECURITY_PROTOCOL: SASL_PLAINTEXT
+  SPRING_KAFKA_PROPERTIES_SASL_MECHANISM: SCRAM-SHA-256
+
+# For rpk. Only the broker's own container and the step that sets it up have it.
+x-broker-admin: &broker-admin
+  RPK_USER: admin
+  RPK_PASS: admin_pass
+  RPK_SASL_MECHANISM: SCRAM-SHA-256
+
 services:
   postgres:
     image: postgres:16-alpine
@@ -103,6 +114,9 @@ services:
       - --node-id=0
       - --kafka-addr=internal://0.0.0.0:9092,external://0.0.0.0:19092
       - --advertise-kafka-addr=internal://redpanda:9092,external://localhost:19092
+    environment:
+      RP_BOOTSTRAP_USER: admin:admin_pass:SCRAM-SHA-256
+      <<: *broker-admin
     configs:
       - source: redpanda-bootstrap
         target: /etc/redpanda/.bootstrap.yaml
@@ -114,15 +128,39 @@ services:
       timeout: 5s
       retries: 10
 
+  # Makes the topics, and a user for each service who may do only what that service has to. Then it ends.
+  redpanda-setup:
+    image: docker.redpanda.com/redpandadata/redpanda:v24.2.7
+    entrypoint: ["bash", "/kafka/setup.sh"]
+    environment:
+      <<: *broker-admin
+      RPK_BROKERS: redpanda:9092
+      RPK_ADMIN_HOSTS: redpanda:9644
+      ORDER_SERVICE_PASSWORD: order_kafka_pass
+      PAYMENT_SERVICE_PASSWORD: payment_kafka_pass
+      INVENTORY_SERVICE_PASSWORD: inventory_kafka_pass
+      LEDGER_SERVICE_PASSWORD: ledger_kafka_pass
+      OPERATOR_PASSWORD: operator_kafka_pass
+    volumes:
+      - ./kafka:/kafka:ro
+    depends_on:
+      redpanda:
+        condition: service_healthy
+
   redpanda-console:
     image: docker.redpanda.com/redpandadata/console:v2.7.2
     environment:
       KAFKA_BROKERS: redpanda:9092
+      KAFKA_SASL_ENABLED: "true"
+      KAFKA_SASL_MECHANISM: SCRAM-SHA-256
+      KAFKA_SASL_USERNAME: operator
+      KAFKA_SASL_PASSWORD: operator_kafka_pass
     ports:
-      - "8089:8080"
+      # It asks nobody to log in and can publish to every topic, so it is open to this machine only.
+      - "127.0.0.1:8089:8080"
     depends_on:
-      redpanda:
-        condition: service_healthy
+      redpanda-setup:
+        condition: service_completed_successfully
 
   # Stands in for an external payment provider. It keeps everything in memory.
   provider-simulator:
@@ -163,18 +201,19 @@ services:
     volumes:
       - *token-key
     environment:
-      <<: *token-settings
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/payments
       SPRING_DATASOURCE_USERNAME: payments_app
       SPRING_DATASOURCE_PASSWORD: payments_app_pass
       SPRING_FLYWAY_ENABLED: "false"
       SPRING_KAFKA_BOOTSTRAP_SERVERS: redpanda:9092
+      <<: [*token-settings, *kafka-login]
+      SPRING_KAFKA_PROPERTIES_SASL_JAAS_CONFIG: org.apache.kafka.common.security.scram.ScramLoginModule required username="payment-service" password="payment_kafka_pass";
       PAYMENTS_PROVIDER_BASE_URL: http://provider-simulator:8090
     depends_on:
       payment-migrations:
         condition: service_completed_successfully
-      redpanda:
-        condition: service_healthy
+      redpanda-setup:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:8080/actuator/health/readiness | grep -q UP"]
       interval: 10s
@@ -208,17 +247,18 @@ services:
     volumes:
       - *token-key
     environment:
-      <<: *token-settings
       SPRING_DATASOURCE_URL: jdbc:postgresql://ledger-postgres:5432/ledger
       SPRING_DATASOURCE_USERNAME: ledger_app
       SPRING_DATASOURCE_PASSWORD: ledger_app_pass
       SPRING_FLYWAY_ENABLED: "false"
       SPRING_KAFKA_BOOTSTRAP_SERVERS: redpanda:9092
+      <<: [*token-settings, *kafka-login]
+      SPRING_KAFKA_PROPERTIES_SASL_JAAS_CONFIG: org.apache.kafka.common.security.scram.ScramLoginModule required username="ledger-service" password="ledger_kafka_pass";
     depends_on:
       ledger-migrations:
         condition: service_completed_successfully
-      redpanda:
-        condition: service_healthy
+      redpanda-setup:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:8081/actuator/health/readiness | grep -q UP"]
       interval: 10s
@@ -252,17 +292,18 @@ services:
     volumes:
       - *token-key
     environment:
-      <<: *token-settings
       SPRING_DATASOURCE_URL: jdbc:postgresql://inventory-postgres:5432/inventory
       SPRING_DATASOURCE_USERNAME: inventory_app
       SPRING_DATASOURCE_PASSWORD: inventory_app_pass
       SPRING_FLYWAY_ENABLED: "false"
       SPRING_KAFKA_BOOTSTRAP_SERVERS: redpanda:9092
+      <<: [*token-settings, *kafka-login]
+      SPRING_KAFKA_PROPERTIES_SASL_JAAS_CONFIG: org.apache.kafka.common.security.scram.ScramLoginModule required username="inventory-service" password="inventory_kafka_pass";
     depends_on:
       inventory-migrations:
         condition: service_completed_successfully
-      redpanda:
-        condition: service_healthy
+      redpanda-setup:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:8082/actuator/health/readiness | grep -q UP"]
       interval: 10s
@@ -296,12 +337,13 @@ services:
     volumes:
       - *token-key
     environment:
-      <<: *token-settings
       SPRING_DATASOURCE_URL: jdbc:postgresql://order-postgres:5432/orders
       SPRING_DATASOURCE_USERNAME: order_app
       SPRING_DATASOURCE_PASSWORD: order_app_pass
       SPRING_FLYWAY_ENABLED: "false"
       SPRING_KAFKA_BOOTSTRAP_SERVERS: redpanda:9092
+      <<: [*token-settings, *kafka-login]
+      SPRING_KAFKA_PROPERTIES_SASL_JAAS_CONFIG: org.apache.kafka.common.security.scram.ScramLoginModule required username="order-service" password="order_kafka_pass";
       # Shorter than the 30 s default so a stuck step shows up quickly when trying things out locally.
       SAGA_TIMEOUTS_PAYMENT: 20s
       SAGA_TIMEOUTS_STOCK: 20s
@@ -310,8 +352,8 @@ services:
     depends_on:
       order-migrations:
         condition: service_completed_successfully
-      redpanda:
-        condition: service_healthy
+      redpanda-setup:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:8083/actuator/health/readiness | grep -q UP"]
       interval: 10s
@@ -321,20 +363,8 @@ services:
     restart: unless-stopped
 
 configs:
-  # Read once, when the broker's container is first started.
   redpanda-bootstrap:
-    content: |
-      # By default this image acknowledges a message before it is on disk, so a crash of the broker could lose messages
-      # that the outbox has already marked as published.
-      write_caching_default: false
-      # The image sets these for development by itself, but only if this file does not exist. Without the first one no topic
-      # is ever created, and no order gets anywhere.
-      auto_create_topics_enabled: true
-      fetch_reads_debounce_timeout: 10
-      group_initial_rebalance_delay: 0
-      group_topic_partitions: 3
-      log_segment_size_min: 1
-      storage_min_free_bytes: 10485760
+    file: ./kafka/bootstrap.yaml
 
 volumes:
   postgres_data:

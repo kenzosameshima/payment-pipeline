@@ -80,8 +80,8 @@ their key in memory and go through the same verification.
   needed and cached. While they cannot be fetched, requests answer `500` and not `401`, because the token may be fine.
 - **Subjects must be stable and unique per caller.** If the issuer reuses a subject, the new holder inherits the orders. A
   second issuer would need the issuer in the ownership too, because subjects are unique only within one.
-- **Kafka is not covered.** Whoever can write to a command topic can still command a payment. The saga's messages carry no
-  caller: an order's payment has no owner, and only the order's commands move it.
+- **Kafka has its own rules.** Whoever may write to a command topic commands payments, and only the order service may; see
+  [ADR 0009](0009-least-privilege.md). The saga's messages carry no caller: an order's payment has no owner, and only the order's commands move it.
 - **The owner is not in the events.** No consumer needs it.
 - **Old and new versions cannot place orders or take payments side by side.** The migration replaces the constraint that the
   old version's `ON CONFLICT` names, so an old instance that is still running fails those requests with a `500` until it

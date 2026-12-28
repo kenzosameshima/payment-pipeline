@@ -36,6 +36,13 @@ The API starts on `http://localhost:8080` and PostgreSQL is configured automatic
    ./mvnw -pl services/payment-service spring-boot:run
    ```
 
+   Without a broker the API works, but no command arrives and no event leaves. To use the one of the local stack, start it with
+   `docker compose up -d redpanda-setup` and log in to it as this service, before the last command above:
+   ```bash
+   export SPRING_KAFKA_SECURITY_PROTOCOL=SASL_PLAINTEXT SPRING_KAFKA_PROPERTIES_SASL_MECHANISM=SCRAM-SHA-256
+   export SPRING_KAFKA_PROPERTIES_SASL_JAAS_CONFIG='org.apache.kafka.common.security.scram.ScramLoginModule required username="payment-service" password="payment_kafka_pass";'
+   ```
+
 3. **Verify it's running:**
    ```bash
    curl http://localhost:8080/actuator/health
