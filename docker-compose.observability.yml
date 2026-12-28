@@ -23,7 +23,7 @@ services:
     build:
       context: observability
       dockerfile_inline: |
-        FROM alpine:3.22
+        FROM alpine:3.25
         RUN apk add --no-cache bash openssl
     init: true
     command:
