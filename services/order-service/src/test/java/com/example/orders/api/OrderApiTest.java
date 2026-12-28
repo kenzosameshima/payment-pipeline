@@ -1,7 +1,9 @@
 package com.example.orders.api;
 
 import com.example.orders.support.PostgresTestConfig;
+import com.example.orders.support.Prices;
 import com.jayway.jsonpath.JsonPath;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.actuate.observability.AutoConfigureObservability;
@@ -51,6 +53,15 @@ class OrderApiTest {
 
     private ScheduledExecutorService scheduler;
 
+    @BeforeEach
+    void setPrices() {
+        Prices.set(jdbc, "WIDGET-1", "USD", "50.25");
+        Prices.set(jdbc, "GADGET-9", "USD", "25");
+        Prices.set(jdbc, "A", "EUR", "2");
+        Prices.set(jdbc, "SPROCKET-3", "EUR", "1.50");
+        Prices.set(jdbc, "B", "EUR", "2");
+    }
+
     @Autowired
     void callAsSomebodyWhoMayDoEverything(TestRestTemplate anonymous) {
         http = as(anonymous, "olga", "orders:write", "orders:read", "orders:operate", "metrics:read");
@@ -80,7 +91,7 @@ class OrderApiTest {
     @Test
     void addsUpTheLinesOfARepeatedSku() {
         String body = """
-                {"items":[{"sku":"A","quantity":2},{"sku":"B","quantity":1},{"sku":"A","quantity":3}],"amount":"10","currency":"EUR"}""";
+                {"items":[{"sku":"A","quantity":2},{"sku":"B","quantity":1},{"sku":"A","quantity":3}],"amount":"12","currency":"EUR"}""";
 
         ResponseEntity<String> response = post(key(), body);
 
@@ -235,7 +246,7 @@ class OrderApiTest {
     void listsEachOrderWithItsOwnItems() {
         String two = JsonPath.read(post(key(), ORDER).getBody(), "$.id");
         String one = JsonPath.read(post(key(), """
-                {"items":[{"sku":"SPROCKET-3","quantity":7}],"amount":"9.99","currency":"EUR"}""").getBody(), "$.id");
+                {"items":[{"sku":"SPROCKET-3","quantity":7}],"amount":"10.50","currency":"EUR"}""").getBody(), "$.id");
 
         String listed = http.getForEntity("/api/v1/orders?status=AWAITING_PAYMENT&limit=200", String.class).getBody();
 

@@ -11,9 +11,11 @@ import com.example.orders.order.OrderStatus;
 import com.example.orders.saga.OrderSaga.Outcome;
 import com.example.orders.support.Events;
 import com.example.orders.support.PostgresTestConfig;
+import com.example.orders.support.Prices;
 import com.jayway.jsonpath.JsonPath;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -71,6 +73,12 @@ class OrderSagaTest {
 
     @MockitoSpyBean
     private OutboxWriter outbox;
+
+    @BeforeEach
+    void setPrices() {
+        Prices.set(jdbc, "WIDGET-1", "USD", "50.25");
+        Prices.set(jdbc, "GADGET-9", "USD", "25");
+    }
 
     // ---- the happy path ------------------------------------------------------------------------------------------
 

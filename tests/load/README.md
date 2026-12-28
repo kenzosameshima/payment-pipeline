@@ -10,7 +10,7 @@ Start the stack with its dashboard ([Operating the pipeline](../../docs/operatio
 ```bash
 docker run --rm --network payment-pipeline_default -v "$PWD/tests/load:/load:ro" \
   -e RATE=40 -e DURATION=30s \
-  -e OPERATOR_TOKEN="$(scripts/dev-token.sh load-operator stock:operate)" \
+  -e OPERATOR_TOKEN="$(scripts/dev-token.sh load-operator stock:operate prices:operate)" \
   -e CUSTOMER_TOKEN="$(scripts/dev-token.sh load-customer orders:write orders:read)" \
   grafana/k6:2.4.0 run /load/orders.js
 ```

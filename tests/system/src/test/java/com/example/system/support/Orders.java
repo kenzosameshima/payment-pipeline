@@ -6,6 +6,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -44,8 +45,9 @@ public final class Orders {
         pipeline.setStock(sku, stock);
     }
 
-    /** Places an order and returns its id. The service must accept it. */
+    /** Places an order that costs this much altogether, and returns its id. The service must accept it. */
     public String place(int quantity, String amount) {
+        pipeline.setPrice(sku, new BigDecimal(amount).divide(BigDecimal.valueOf(quantity), 2, RoundingMode.UNNECESSARY));
         String key = UUID.randomUUID().toString();
         String id = pipeline.placeOrder(sku, quantity, amount, key).path("id").asText();
         placed.add(new Placed(id, key, quantity, amount));
@@ -57,7 +59,8 @@ public final class Orders {
         List<String> ids = new ArrayList<>();
         for (int i = 0; i < count; i++) {
             int number = placed.size() + 1;
-            ids.add(place(1 + number % 3, 10 + number + ".25"));
+            int quantity = 1 + number % 3;
+            ids.add(place(quantity, new BigDecimal(10 + number + ".25").multiply(BigDecimal.valueOf(quantity)).toPlainString()));
         }
         return ids;
     }

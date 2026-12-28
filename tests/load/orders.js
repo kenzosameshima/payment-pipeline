@@ -42,12 +42,15 @@ export const options = {
 const json = (token) => ({ Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' });
 
 export function setup() {
-  for (let i = 0; i < SKUS; i++) {
-    const answer = http.put(`${INVENTORY}/api/v1/stock/LOAD-${i}`, JSON.stringify({ available: 1000000 }),
-      { headers: json(__ENV.OPERATOR_TOKEN), tags: { name: 'stock' } });
+  const put = (url, body) => {
+    const answer = http.put(url, JSON.stringify(body), { headers: json(__ENV.OPERATOR_TOKEN), tags: { name: 'setup' } });
     if (answer.status !== 200) {
-      exec.test.abort(`Could not set the stock: ${answer.status} ${answer.body}`);
+      exec.test.abort(`Could not prepare ${url}: ${answer.status} ${answer.body}`);
     }
+  };
+  for (let i = 0; i < SKUS; i++) {
+    put(`${INVENTORY}/api/v1/stock/LOAD-${i}`, { available: 1000000 });
+    put(`${ORDERS}/api/v1/prices/LOAD-${i}/USD`, { unitPrice: '10.25' });
   }
   return { run: Date.now() };
 }

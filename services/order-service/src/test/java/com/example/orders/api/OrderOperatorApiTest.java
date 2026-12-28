@@ -6,6 +6,7 @@ import com.example.orders.order.OrderStatus;
 import com.example.orders.saga.OrderSaga;
 import com.example.orders.support.Events;
 import com.example.orders.support.PostgresTestConfig;
+import com.example.orders.support.Prices;
 import com.jayway.jsonpath.JsonPath;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -52,6 +53,11 @@ class OrderOperatorApiTest {
 
     private TestRestTemplate alice;
     private TestRestTemplate olga;
+
+    @BeforeEach
+    void setPrices() {
+        Prices.set(jdbc, "WIDGET-1", "USD", "62.75");
+    }
 
     @BeforeEach
     void callers() {

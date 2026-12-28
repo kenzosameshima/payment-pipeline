@@ -20,4 +20,9 @@ public final class CurrencyDecimals {
         // -1 marks codes that are not money to pay with, such as XXX (no currency) or XAU (gold).
         return decimals >= 0 && amount.stripTrailingZeros().scale() <= decimals;
     }
+
+    /** An amount the currency allows, with as many decimals as it is written with: 12.50 USD, 1250 JPY. */
+    public static BigDecimal shown(BigDecimal amount, String currency) {
+        return amount.setScale(Currency.getInstance(currency).getDefaultFractionDigits());
+    }
 }
