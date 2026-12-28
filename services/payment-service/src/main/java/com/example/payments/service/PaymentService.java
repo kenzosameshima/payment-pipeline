@@ -13,6 +13,7 @@ import com.example.payments.provider.ProviderOperation.Status;
 import com.example.payments.provider.ProviderOperations;
 import com.example.payments.provider.ProviderRequests;
 import com.example.payments.provider.ProviderWorker;
+import com.example.payments.repository.ChangeCause;
 import com.example.payments.repository.PaymentRepository;
 import com.example.payments.service.exception.PaymentBelongsToOrderException;
 import com.example.payments.service.exception.PaymentNotFoundException;
@@ -33,6 +34,7 @@ public class PaymentService {
     private final IdempotencyService idempotencyService;
     private final PaymentMapper paymentMapper;
     private final PaymentLifecycle lifecycle;
+    private final ChangeCause cause;
     private final ProviderRequests requests;
     private final ProviderOperations operations;
     private final ProviderWorker worker;
@@ -41,6 +43,7 @@ public class PaymentService {
                           IdempotencyService idempotencyService,
                           PaymentMapper paymentMapper,
                           PaymentLifecycle lifecycle,
+                          ChangeCause cause,
                           ProviderRequests requests,
                           ProviderOperations operations,
                           ProviderWorker worker) {
@@ -48,6 +51,7 @@ public class PaymentService {
         this.idempotencyService = idempotencyService;
         this.paymentMapper = paymentMapper;
         this.lifecycle = lifecycle;
+        this.cause = cause;
         this.requests = requests;
         this.operations = operations;
         this.worker = worker;
@@ -61,6 +65,7 @@ public class PaymentService {
                 idempotencyKey,
                 createFingerprint(request),
                 () -> {
+                    cause.isHttpRequestOf(caller.subject());
                     Payment created = lifecycle.create(request.getMerchantReference(), request.getAmount(), request.getCurrency());
                     created.setOwner(caller.subject());     // a managed entity: written when this transaction commits
                     return created;
@@ -153,6 +158,7 @@ public class PaymentService {
         if (payment.getOrderId() != null) {
             throw new PaymentBelongsToOrderException(paymentId);
         }
+        cause.isHttpRequestOf(caller.subject());
         return payment;
     }
 }

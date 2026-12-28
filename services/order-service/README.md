@@ -71,6 +71,7 @@ There is no way to take an item off sale by its price; set its stock to 0. Order
 | `POST /api/v1/orders/{id}/resolve` | `orders:operate` | Anybody's |
 | `POST /api/v1/orders/{id}/refund` | `orders:operate` | Anybody's |
 | `GET /api/v1/orders/{id}/interventions` | `orders:operate` | Anybody's |
+| `GET /api/v1/orders/{id}/history` | `orders:operate` | Anybody's |
 
 - Without a valid token the answer is `401`; without the scope, or for a route that has no rule, `403`. Both are problem
   details, like the service's other errors, and neither says why.
@@ -186,6 +187,23 @@ The reason grows with what happens to the order, so the last part of it is the o
 - **Everything is recorded**, in the transaction that does it: `GET /api/v1/orders/{id}/interventions` lists who did what,
   when and why, oldest first.
 
+### History
+
+`GET /api/v1/orders/{id}/history` (`orders:operate`) lists every status an order has had, oldest first: `statusBefore`, `statusAfter`, `cause`,
+`causeId`, `actor`, `reason` and `changedAt`.
+
+| `cause` | `causeId` | `actor` |
+|---------|-----------|---------|
+| `PLACED` | | The customer |
+| The type of an event, such as `PAYMENT_AUTHORIZED` | The event's id | |
+| `TIMEOUT` | | |
+| `RETRY`, `RESOLVE`, `REFUND` | | The operator |
+
+- **The database writes it**, with a trigger, so no change of a status can go without a row, not even one made by hand. That one has the
+  cause `DATABASE` and the database user as its actor.
+- **Rows are only ever added.** The database refuses to change or delete them, and the same goes for the interventions and the prices.
+- It begins with the version that introduced it. An order from before has no earlier rows.
+
 ### Export
 
 `GET /api/v1/orders/export?after=<id>&limit=<1..500, default 500>` returns orders by id, strictly after the given one, as
@@ -265,6 +283,7 @@ docker compose up --build        # the whole stack; the order service is on :808
 | `OrderApiTest` | Real PostgreSQL over HTTP: 202 and the saga's first command, a replay identical to the original while the order has not moved (the saga is off in this suite), 30 concurrent requests with one key, reuse of a key, validation, reading and listing, metrics |
 | `OrderPricingTest` | Real PostgreSQL over HTTP: what is charged comes from the prices, **another total than that is refused**, unpriced items, a price that changes between an order and its retry, who may set prices |
 | `OrderAccessTest` | Real PostgreSQL over HTTP: tokens that are missing or cannot be trusted, each operation's scope, a route without a rule, **somebody else's order answering exactly like an unknown one**, one key used by two callers, orders without an owner, no start without a key |
+| `OrderHistoryTest` | Real PostgreSQL: every status with its cause and who asked for it, **a change made by hand in the database shows as one**, rows that cannot be changed or deleted |
 | `OrderOwnerMigrationTest` | Real PostgreSQL: the migration keeps older orders and gives them to nobody, and makes keys unique per owner |
 | `OrderPaymentKnowledgeMigrationTest` | Real PostgreSQL: the migration keeps what is pending, claims nothing about the money of older orders, and allows a void or a refund, never both |
 | `OrderSagaKafkaTest` | Real PostgreSQL and Redpanda, with the payment and inventory services played by a scripted simulator: confirmed, refunded, declined, short stock, rejected settlement, participants that never answer, a cancellation retried until confirmed, an unconfirmed settlement healed by a late answer, every event delivered twice, non-order and malformed events |

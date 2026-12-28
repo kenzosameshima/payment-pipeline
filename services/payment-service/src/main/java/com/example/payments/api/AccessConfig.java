@@ -16,6 +16,7 @@ class AccessConfig {
                 .allow(HttpMethod.POST, "/api/v1/payments", "payments:write")
                 .allow(HttpMethod.POST, "/api/v1/payments/{paymentId}/authorize", "payments:write", "payments:operate")
                 .allow(HttpMethod.POST, "/api/v1/payments/{paymentId}/settle", "payments:operate")
-                .allow(HttpMethod.POST, "/api/v1/payments/{paymentId}/refund", "payments:operate");
+                .allow(HttpMethod.POST, "/api/v1/payments/{paymentId}/refund", "payments:operate")
+                .allow(HttpMethod.GET, "/api/v1/payments/{paymentId}/history", "payments:operate");
     }
 }

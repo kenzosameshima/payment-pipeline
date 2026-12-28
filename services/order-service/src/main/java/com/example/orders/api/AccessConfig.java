@@ -23,6 +23,7 @@ class AccessConfig {
                 .allow(HttpMethod.POST, "/api/v1/orders/{id}/retry", "orders:operate")
                 .allow(HttpMethod.POST, "/api/v1/orders/{id}/resolve", "orders:operate")
                 .allow(HttpMethod.POST, "/api/v1/orders/{id}/refund", "orders:operate")
-                .allow(HttpMethod.GET, "/api/v1/orders/{id}/interventions", "orders:operate");
+                .allow(HttpMethod.GET, "/api/v1/orders/{id}/interventions", "orders:operate")
+                .allow(HttpMethod.GET, "/api/v1/orders/{id}/history", "orders:operate");
     }
 }

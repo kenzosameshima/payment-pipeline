@@ -52,7 +52,8 @@ class PaymentExportTest {
 
     @BeforeEach
     void emptyDatabase() {
-        jdbc.execute("TRUNCATE payments CASCADE");
+        // The history refuses this, so its triggers are off for a moment. Only a superuser can do that.
+        jdbc.execute("SET session_replication_role = replica; TRUNCATE payments CASCADE; RESET session_replication_role");
         operator = as(anonymous, "olga", "payments:operate");
         payments = new PaymentApi(as(anonymous, "alice", "payments:write", "payments:operate"));
     }

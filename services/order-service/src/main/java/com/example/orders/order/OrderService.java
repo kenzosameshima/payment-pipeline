@@ -39,6 +39,8 @@ public class OrderService {
     private final OrderRepository orders;
     private final PriceRepository prices;
     private final InterventionRepository interventions;
+    private final OrderStatusChanges statusChanges;
+    private final ChangeCause cause;
     private final SagaCommands commands;
     private final SagaProperties properties;
     private final SagaMetrics metrics;
@@ -46,12 +48,16 @@ public class OrderService {
     public OrderService(OrderRepository orders,
                         PriceRepository prices,
                         InterventionRepository interventions,
+                        OrderStatusChanges statusChanges,
+                        ChangeCause cause,
                         SagaCommands commands,
                         SagaProperties properties,
                         SagaMetrics metrics) {
         this.orders = orders;
         this.prices = prices;
         this.interventions = interventions;
+        this.statusChanges = statusChanges;
+        this.cause = cause;
         this.commands = commands;
         this.properties = properties;
         this.metrics = metrics;
@@ -90,6 +96,7 @@ public class OrderService {
         Order order = Order.placed(UUID.randomUUID(), caller.subject(), idempotencyKey, fingerprint, amount, request.currency(),
                 now, now.plus(properties.timeouts().payment()));
 
+        cause.is("PLACED", null, caller.subject());
         if (!orders.insert(order)) {
             // A concurrent request took the key after the look above. It has committed: this insert waited for it.
             return replay(orders.findByIdempotencyKey(caller.subject(), idempotencyKey)
@@ -163,6 +170,15 @@ public class OrderService {
             throw new OrderNotFoundException(id);
         }
         return interventions.findByOrder(id);
+    }
+
+    /** Every status the order has had, oldest first. */
+    @Transactional(readOnly = true)
+    public List<OrderStatusChanges.Change> history(UUID id) {
+        if (orders.findById(id).isEmpty()) {
+            throw new OrderNotFoundException(id);
+        }
+        return statusChanges.of(id);
     }
 
     /** One line per SKU, sorted: the lines of a repeated SKU are added up, so what is stored is what is sent to inventory. */
