@@ -63,10 +63,11 @@ public class OutboxRepository {
                 .list();
     }
 
-    public void markPublished(long id, OffsetDateTime publishedAt) {
-        jdbc.sql("UPDATE outbox_events SET published_at = :publishedAt WHERE id = :id")
+    /** @param ids at least one */
+    public void markPublished(List<Long> ids, OffsetDateTime publishedAt) {
+        jdbc.sql("UPDATE outbox_events SET published_at = :publishedAt WHERE id IN (:ids)")
                 .param("publishedAt", publishedAt)
-                .param("id", id)
+                .param("ids", ids)
                 .update();
     }
 

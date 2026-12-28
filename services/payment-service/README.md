@@ -333,7 +333,7 @@ Guarantees:
 - **No events for replays or rejected requests.** Only the request that actually executed emits one.
 - **At-least-once.** A crash between the broker's acknowledgement and marking the row published sends the
   event again. Consumers deduplicate on `eventId`.
-- **Ordered per payment.** The relay publishes oldest first and stops at the first failed send.
+- **Ordered per payment.** The relay sends an event only after the broker has the one before it of the same payment.
 
 Operating it: `outbox_oldest_pending_age_seconds` is the metric to alert on. Also exposed:
 `outbox_events_pending`, `outbox_events_published_total` and `outbox_publish_failures_total`.

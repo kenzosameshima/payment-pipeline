@@ -10,7 +10,7 @@ import java.time.Duration;
  * off, and {@code outbox.relay.poll-interval} sets how often the relay runs; both are read directly where
  * they are used.
  *
- * @param batchSize   events read per relay run; also bounds how long one run holds a database transaction
+ * @param batchSize   events read at a time; also bounds how long the relay holds a database transaction
  * @param sendTimeout how long to wait for the broker's acknowledgement of one event. Keep it above the
  *                    producer's delivery.timeout.ms so the send always finishes, one way or the other,
  *                    before we give up on it: giving up on a send that is still in flight and retrying it

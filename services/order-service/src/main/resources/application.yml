@@ -35,6 +35,8 @@ spring:
         metadata.max.age.ms: 10000
     listener:
       ack-mode: record
+      # Partitions handled at the same time. An order causes three events, so this service has the most to read.
+      concurrency: 6
       # Handling a message continues the trace in its header, and is timed as spring_kafka_listener_seconds.
       observation-enabled: true
     producer:

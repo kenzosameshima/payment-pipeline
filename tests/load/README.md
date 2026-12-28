@@ -54,11 +54,27 @@ call without an answer held up every other payment until its timeout.
 Now a run starts calls and does not wait for them. A new one starts as soon as another has ended, up to 32 at a time
 (`payments.provider.max-concurrent-calls`). At the same load the oldest operation was 0.2 s old.
 
-### The next one: the outbox relay
+### The next one: the outbox relay, and one partition behind it
 
-From 80 orders a second messages wait in the outbox, up to 7 s in the order service. The relay sends one message, waits until
-the broker has it on disk, and only then sends the next, because a later message must not overtake an earlier one. That
-order is only needed among messages with the same key, so messages with different keys could be sent together.
+From 80 orders a second messages waited in the outbox. The relay sent one message, waited until the broker had it on disk, and
+only then sent the next, although that order is only needed among messages with the same key. Now messages with different
+keys are sent together, and a full batch is followed by the next at once instead of after the poll interval.
+
+That alone moved the queue. Every topic had one partition, so the order service handled one event at a time, and an order
+causes three: at 80 orders a second its backlog grew to 1,098 messages. Now the topics have 6 partitions, and the services
+handle several at a time (`spring.kafka.listener.concurrency`).
+
+Measured at 80 orders a second for 20 s, after a warm-up, without the dashboard and tracing, the versions in turn:
+
+| | Before | | After | |
+|---|---|---|---|---|
+| Round | 1 | 2 | 1 | 2 |
+| Confirmed after (p95) | 24.2 s | 26.1 s | 13.8 s | 3.9 s |
+| Waited in the outbox (p95) | 5.8 s | 7.8 s | 0.6 s | 0.5 s |
+
+**These numbers do not compare with the table above.** The laptop was short of memory and doing other work, which is why the
+two rounds after the change differ so much. What holds is that both are faster than both before it. The limits at higher
+rates, and what the restricted database users and the histories cost, have not been measured.
 
 Below that load most of the 2 to 3 seconds is waiting for polls: a relay looks every 500 ms, and an order passes one six
 times.

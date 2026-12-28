@@ -9,8 +9,15 @@ set -euo pipefail
 
 topics=(payment.commands payment.events inventory.commands inventory.events)
 existing="$(rpk topic list | awk 'NR > 1 { print $1 }')"
-for topic in "${topics[@]}" "${topics[@]/%/.DLT}"; do
-    grep -qxF "$topic" <<<"$existing" || rpk topic create "$topic"
+create() {
+    grep -qxF "$1" <<<"$existing" || rpk topic create "$1" --partitions "$2"
+}
+for topic in "${topics[@]}"; do
+    # Messages with one key stay in order in one partition, and partitions are handled at the same time. A service gains nothing
+    # from more listeners (spring.kafka.listener.concurrency, over all its instances) than this. Raising it for a topic in use
+    # moves keys to other partitions, so let it run empty first.
+    create "$topic" 6
+    create "$topic.DLT" 1
 done
 
 user() {
