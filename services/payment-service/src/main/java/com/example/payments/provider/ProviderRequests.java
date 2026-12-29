@@ -13,6 +13,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.math.BigDecimal;
+
 /**
  * Records what to ask the provider, in the transaction that decided to ask. Nothing is sent from here; see
  * {@link ProviderWorker}. The caller holds the payment's row lock, so two requests for one payment cannot cross.
@@ -36,11 +38,15 @@ public class ProviderRequests {
         this.properties = properties;
     }
 
-    /** Asks for an authorization, or declines the payment at once if its amount is over the limit. */
+    /** Asks for an authorization, or declines the payment at once if its amount is over the limit of its currency, or its currency has none. */
     public Payment authorize(Payment payment) {
         require(payment, PaymentStatus.CREATED, "Only CREATED payments can be authorized");
-        if (payment.getAmount().compareTo(properties.authorizationLimit()) > 0) {
-            return lifecycle.decline(payment, "The amount exceeds the authorization limit of " + properties.authorizationLimit().toPlainString());
+        BigDecimal limit = properties.authorizationLimits().get(payment.getCurrency());
+        if (limit == null) {
+            return lifecycle.decline(payment, "There is no authorization limit for " + payment.getCurrency() + ", so it is not accepted");
+        }
+        if (payment.getAmount().compareTo(limit) > 0) {
+            return lifecycle.decline(payment, "The amount exceeds the authorization limit of " + limit.toPlainString());
         }
         return request(payment, Kind.AUTHORIZE, "The payment is already being authorized");
     }

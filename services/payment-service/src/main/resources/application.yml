@@ -59,9 +59,17 @@ spring:
         delivery.timeout.ms: 10000
 
 payments:
-  # The largest amount that can be authorized, by command or over HTTP; a larger one is declined.
+  # The largest amount that can be authorized in each currency, by command or over HTTP; a larger one is declined, and so is
+  # any amount in a currency that is not here. 0 declines a currency that is. The values are for whoever carries the risk to
+  # decide; the ones other than USD are round numbers meant to be worth no more than its limit.
   # Quoted on purpose: unquoted, YAML reads 10000.00 as a float and the trailing zero is lost.
-  authorization-limit: "10000.00"
+  authorization-limits:
+    USD: "10000.00"
+    BRL: "50000.00"
+    EUR: "8000.00"
+    GBP: "7000.00"
+    JPY: "1000000"
+    KWD: "3000.000"
   commands:
     topic: payment.commands
   # The payment provider; in development, services/provider-simulator. An unanswered call is made again, with the

@@ -9,6 +9,8 @@ import com.example.payments.support.PostgresTestConfig;
 import com.jayway.jsonpath.JsonPath;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
@@ -94,6 +96,30 @@ class PaymentCommandHandlerTest {
         assertThat(eventTypes(orderId)).containsExactly("PaymentCreated", "PaymentDeclined");
         assertThat(JsonPath.<String>read(lastEvent(orderId), "$.reason")).contains("authorization limit");
         assertThat(JsonPath.<String>read(lastEvent(orderId), "$.status")).isEqualTo("DECLINED");
+    }
+
+    /** 10000 is a lot of dollars, little in yen and three times as much in Kuwaiti dinars. */
+    @ParameterizedTest
+    @CsvSource({"USD, 10000.00, 10000.01", "BRL, 50000.00, 50000.01", "JPY, 1000000, 1000001", "KWD, 3000.000, 3000.001"})
+    void eachCurrencyHasItsOwnLimit(String currency, String atTheLimit, String overTheLimit) {
+        UUID declined = UUID.randomUUID();
+
+        assertThat(handle(Commands.authorize(UUID.randomUUID(), atTheLimit, currency))).isEqualTo(Outcome.REQUESTED);
+        assertThat(handle(Commands.authorize(declined, overTheLimit, currency))).isEqualTo(Outcome.DECLINED);
+
+        assertThat(JsonPath.<String>read(lastEvent(declined), "$.reason")).isEqualTo("The amount exceeds the authorization limit of " + atTheLimit);
+    }
+
+    /** Nobody has said how much of it is too much, so the provider is not asked, and the order hears a decline like any other. */
+    @Test
+    void declinesACurrencyWithoutALimitHoweverSmallTheAmount() {
+        UUID orderId = UUID.randomUUID();
+
+        assertThat(handle(Commands.authorize(orderId, "0.01", "CHF"))).isEqualTo(Outcome.DECLINED);
+
+        assertThat(eventTypes(orderId)).containsExactly("PaymentCreated", "PaymentDeclined");
+        assertThat(JsonPath.<String>read(lastEvent(orderId), "$.reason")).isEqualTo("There is no authorization limit for CHF, so it is not accepted");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM provider_operations WHERE payment_id = ?", Long.class, paymentOf(orderId).get("id"))).isZero();
     }
 
     @Test
