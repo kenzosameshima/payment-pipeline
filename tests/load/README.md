@@ -74,7 +74,23 @@ Measured at 80 orders a second for 20 s, after a warm-up, without the dashboard 
 
 **These numbers do not compare with the table above.** The laptop was short of memory and doing other work, which is why the
 two rounds after the change differ so much. What holds is that both are faster than both before it. The limits at higher
-rates, and what the restricted database users and the histories cost, have not been measured.
+rates have not been measured.
+
+### What security and the histories cost
+
+Server-side prices, the status histories, the restricted database users and the broker's login came before the relay was made
+faster. Each version was measured twice at 40 orders a second for 20 s, on the same laptop with little else running, in
+the order A, B, C, C, B, A:
+
+| Version | Confirmed after (p95) |
+|---|---|
+| A: before them (`e1c8cfd`) | 6.5 s, 5.7 s |
+| B: with them (`2fac39c`) | 44.7 s, 11.4 s |
+| C: with the faster relay, 6 partitions and TLS to the broker (`b26de61`) | 2.6 s, 3.1 s |
+
+They made each message a little more work, and with one message handled at a time that was enough for queues to form at this
+rate. How much is not certain: in the first round of B the API was slow as well, so something else was in the way. With
+messages handled side by side, all of it together is faster than the version without it.
 
 Below that load most of the 2 to 3 seconds is waiting for polls: a relay looks every 500 ms, and an order passes one six
 times.
