@@ -10,6 +10,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.context.annotation.Import;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
 
@@ -103,7 +104,13 @@ class LedgerExportTest {
     @Test
     void refusesParametersThatAreNotValid() {
         for (String query : List.of("?limit=0", "?limit=-1", "?limit=501", "?limit=many", "?after=not-an-id")) {
-            assertThat(status(auditor, ENTRIES + query)).as(query).isEqualTo(400);
+            ResponseEntity<String> response = auditor.getForEntity(ENTRIES + query, String.class);
+
+            assertThat(response.getStatusCode().value()).as(query).isEqualTo(400);
+            assertThat(response.getHeaders().getContentType()).as(query).isEqualTo(MediaType.APPLICATION_PROBLEM_JSON);
+            assertThat(JsonPath.<Map<String, Object>>read(response.getBody(), "$")).as("%s: nothing of the inside is told", query)
+                    .containsOnlyKeys("type", "title", "status", "detail", "instance");
+            assertThat(response.getBody()).as(query).doesNotContain("java.", "not-an-id", "many");
         }
         assertThat(status(auditor, ENTRIES + "?limit=500")).isEqualTo(200);
     }
