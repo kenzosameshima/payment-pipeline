@@ -11,5 +11,6 @@ import jakarta.validation.constraints.Size;
  */
 public record ResolveRequest(
         @NotNull @Pattern(regexp = "CONFIRMED|CANCELLED", message = "status must be CONFIRMED or CANCELLED") String status,
-        @NotBlank @Size(max = 500, message = "a note has at most 500 characters") String note) {
+        @NotBlank @Size(max = 500, message = "a note has at most 500 characters")
+        @Pattern(regexp = "[^\\x00]*", message = "a note has no null character") String note) {
 }
