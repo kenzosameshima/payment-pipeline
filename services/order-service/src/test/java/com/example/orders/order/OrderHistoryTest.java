@@ -113,6 +113,21 @@ class OrderHistoryTest {
     }
 
     @Test
+    void whatWasOrderedStays() {
+        UUID id = placed();
+
+        for (String change : List.of("amount = 0.01", "currency = 'JPY'", "idempotency_key = 'another'", "request_fingerprint = 'another'",
+                "status = 'CONFIRMED', amount = 0.01")) {
+            assertThatThrownBy(() -> jdbc.update("UPDATE orders SET " + change + " WHERE id = ?", id)).as(change)
+                    .isInstanceOf(DataAccessException.class).hasMessageContaining("cannot be changed");
+        }
+        for (String change : List.of("UPDATE order_items SET unit_price = 0.01", "UPDATE order_items SET quantity = 1", "DELETE FROM order_items", "TRUNCATE order_items")) {
+            assertThatThrownBy(() -> jdbc.execute(change)).as(change).isInstanceOf(DataAccessException.class).hasMessageContaining("only ever added to");
+        }
+        assertThat(jdbc.update("UPDATE orders SET amount = amount, attempts = attempts + 1 WHERE id = ?", id)).as("writing the same amount changes nothing").isEqualTo(1);
+    }
+
+    @Test
     void operatorsReadIt() {
         UUID id = placed();
         String path = "/api/v1/orders/" + id + "/history";
