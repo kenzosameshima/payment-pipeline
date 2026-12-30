@@ -122,7 +122,9 @@ public class HttpSecurityAutoConfiguration {
                     // The container's own dispatch to the error page, after a request that was already let through or
                     // refused. A client cannot cause one directly: asking for /error is an ordinary request.
                     requests.dispatcherTypeMatchers(DispatcherType.ERROR).permitAll();
+                    // Load balancers and uptime checks may ask with HEAD, which a rule for GET does not cover.
                     requests.requestMatchers(HttpMethod.GET, "/actuator/health", "/actuator/health/**").permitAll();
+                    requests.requestMatchers(HttpMethod.HEAD, "/actuator/health", "/actuator/health/**").permitAll();
                     requests.requestMatchers(HttpMethod.GET, "/actuator/prometheus").hasAuthority(TokenCaller.SCOPE + "metrics:read");
                     accessRules.stream().flatMap(rules -> rules.rules().stream()).forEach(rule ->
                             requests.requestMatchers(rule.method(), rule.path())

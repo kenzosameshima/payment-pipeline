@@ -153,6 +153,10 @@ class HttpSecurityTest {
         TestRestTemplate alice = as(anonymous, "alice", "things:read", "things:write", "things:operate", "metrics:read");
 
         for (String path : List.of("/actuator/health", "/actuator/health/readiness")) {
+            for (HttpMethod method : List.of(HttpMethod.GET, HttpMethod.HEAD)) {
+                assertThat(anonymous.exchange(path, method, null, String.class).getStatusCode().value())
+                        .as("%s %s without a token", method, path).isEqualTo(200);
+            }
             for (HttpMethod method : List.of(HttpMethod.POST, HttpMethod.PUT, HttpMethod.DELETE)) {
                 assertThat(anonymous.exchange(path, method, null, String.class).getStatusCode().value())
                         .as("%s %s without a token", method, path).isEqualTo(401);
