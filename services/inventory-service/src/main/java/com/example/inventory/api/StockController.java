@@ -1,6 +1,8 @@
 package com.example.inventory.api;
 
+import com.example.httpsecurity.Caller;
 import com.example.inventory.stock.InventoryRepository;
+import com.example.inventory.stock.StockChange;
 import com.example.inventory.stock.StockLevel;
 import com.example.messaging.MessagingTime;
 import jakarta.validation.Valid;
@@ -46,13 +48,26 @@ public class StockController {
 
     @GetMapping("/{sku}")
     public StockLevel one(@PathVariable @Size(min = 1, max = 64) @Pattern(regexp = SKU) String sku) {
-        return inventory.findStock(sku)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Stock record not found"));
+        return inventory.findStock(sku).orElseThrow(StockController::notFound);
     }
 
-    /** Sets the free quantity of a SKU, creating it if needed. Stock reserved for orders is not touched. */
+    /** Who set the free quantity, from what to what, oldest first. What orders reserved is not in it. */
+    @GetMapping("/{sku}/history")
+    public List<StockChange> history(@PathVariable @Size(min = 1, max = 64) @Pattern(regexp = SKU) String sku) {
+        if (inventory.findStock(sku).isEmpty()) {
+            throw notFound();
+        }
+        return inventory.changes(sku);
+    }
+
+    /** Sets the free quantity of a SKU, creating it if needed, and records who did. Stock reserved for orders is not touched. */
     @PutMapping("/{sku}")
-    public StockLevel set(@PathVariable @Size(min = 1, max = 64) @Pattern(regexp = SKU) String sku, @Valid @RequestBody SetStockRequest request) {
-        return inventory.setAvailable(sku, request.available(), MessagingTime.now());
+    public StockLevel set(Caller caller, @PathVariable @Size(min = 1, max = 64) @Pattern(regexp = SKU) String sku,
+                          @Valid @RequestBody SetStockRequest request) {
+        return inventory.setAvailable(sku, request.available(), caller.subject(), MessagingTime.now());
+    }
+
+    private static ResponseStatusException notFound() {
+        return new ResponseStatusException(HttpStatus.NOT_FOUND, "Stock record not found");
     }
 }

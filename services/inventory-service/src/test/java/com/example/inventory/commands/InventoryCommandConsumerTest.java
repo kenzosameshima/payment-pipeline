@@ -153,7 +153,7 @@ class InventoryCommandConsumerTest {
 
     private String stocked(String name, int available) {
         String sku = sku(name);
-        inventory.setAvailable(sku, available, MessagingTime.now());
+        inventory.setAvailable(sku, available, "olga", MessagingTime.now());
         return sku;
     }
 
