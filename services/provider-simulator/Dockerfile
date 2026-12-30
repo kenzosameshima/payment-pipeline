@@ -19,7 +19,10 @@ COPY tests/system/pom.xml tests/system/pom.xml
 COPY services/provider-simulator/src services/provider-simulator/src
 RUN --mount=type=cache,target=/root/.m2 mvn -B -q -pl services/provider-simulator package -DskipTests
 
-FROM eclipse-temurin:21-jre-alpine
+FROM eclipse-temurin:21-jre-alpine AS runtime
+
+# The base image is rebuilt less often than Alpine fixes its packages, so they are upgraded here.
+RUN apk upgrade --no-cache
 
 WORKDIR /app
 COPY --from=builder /build/services/provider-simulator/target/provider-simulator-*-exec.jar app.jar
