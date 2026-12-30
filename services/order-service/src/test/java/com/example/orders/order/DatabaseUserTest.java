@@ -10,10 +10,13 @@ import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
+import java.time.Duration;
 import java.util.Map;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
 
 /** The scripts in database/ get the service's user and password from outside. They run as the owner, so neither may become SQL. */
 @Testcontainers
@@ -47,6 +50,22 @@ class DatabaseUserTest {
     @Test
     void theOwnerIsNotTheServicesUser() {
         assertThatThrownBy(() -> migrate(POSTGRES.getUsername(), "app_pass")).hasMessageContaining("must not log in as");
+    }
+
+    /** PostgreSQL logs the text of a statement that fails. */
+    @ParameterizedTest
+    @ValueSource(strings = {"Orders_App", "the owner"})
+    void aRefusedUserDoesNotLeaveThePasswordInTheLogs(String user) {
+        String password = "secret-" + UUID.randomUUID();
+        String afterwards = "marker-" + UUID.randomUUID();
+
+        assertThatThrownBy(() -> migrate(user.equals("the owner") ? POSTGRES.getUsername() : user, password))
+                .hasMessageContaining("beforeMigrate.sql failed").hasMessageNotContaining(password);
+
+        // Whatever the refusal logged comes before this.
+        owner.execute("DO $$ BEGIN RAISE LOG '" + afterwards + "'; END $$");
+        await().atMost(Duration.ofSeconds(10)).until(() -> POSTGRES.getLogs().contains(afterwards));
+        assertThat(POSTGRES.getLogs()).contains("STATEMENT:").doesNotContain(password);
     }
 
     private static void migrate(String user, String password) {

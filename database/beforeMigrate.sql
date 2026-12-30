@@ -5,7 +5,9 @@
 -- contains by accident. Between single quotes, a password with a quote in it would end there and go on as SQL. One that contains
 -- $app_password$ or $before_migrate$ still would. The space in front, which substr cuts off, is for Flyway: it does not see a
 -- placeholder that comes right after a dollar sign.
-DO $before_migrate$
+
+-- The user is checked in a block of its own, without the password, because PostgreSQL logs the text of a statement that fails.
+DO $check_user$
 DECLARE
     app CONSTANT TEXT := substr($app_user$ ${app_user}$app_user$, 2);
 BEGIN
@@ -17,6 +19,13 @@ BEGIN
     IF app = current_user THEN
         RAISE EXCEPTION 'The service must not log in as %, who owns the database', current_user;
     END IF;
+END
+$check_user$;
+
+DO $before_migrate$
+DECLARE
+    app CONSTANT TEXT := substr($app_user$ ${app_user}$app_user$, 2);
+BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = app) THEN
         EXECUTE format('CREATE ROLE %I', app);
     END IF;
