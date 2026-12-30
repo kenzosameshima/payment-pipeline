@@ -7,6 +7,7 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -26,6 +27,9 @@ import java.util.List;
 @RequestMapping("/api/v1/stock")
 public class StockController {
 
+    /** No control characters or slashes, and not a relative path. The order service, which prices SKUs, has the same rule. */
+    private static final String SKU = "(?!\\.{1,2}$)[^\\p{Cc}/\\\\]+";
+
     public record SetStockRequest(@NotNull @Min(0) @Max(100_000_000) Integer available) {
     }
 
@@ -41,14 +45,14 @@ public class StockController {
     }
 
     @GetMapping("/{sku}")
-    public StockLevel one(@PathVariable @Size(min = 1, max = 64) String sku) {
+    public StockLevel one(@PathVariable @Size(min = 1, max = 64) @Pattern(regexp = SKU) String sku) {
         return inventory.findStock(sku)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "No stock record for " + sku));
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Stock record not found"));
     }
 
     /** Sets the free quantity of a SKU, creating it if needed. Stock reserved for orders is not touched. */
     @PutMapping("/{sku}")
-    public StockLevel set(@PathVariable @Size(min = 1, max = 64) String sku, @Valid @RequestBody SetStockRequest request) {
+    public StockLevel set(@PathVariable @Size(min = 1, max = 64) @Pattern(regexp = SKU) String sku, @Valid @RequestBody SetStockRequest request) {
         return inventory.setAvailable(sku, request.available(), MessagingTime.now());
     }
 }
