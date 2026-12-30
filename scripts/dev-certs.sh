@@ -37,6 +37,8 @@ if usable; then
     exit 0
 fi
 
+# What is made here is for its owner only until it is said otherwise, below.
+umask 077
 mkdir -p "$certs"
 # On Linux the broker runs as another user, who has to be able to read the mounted key. So the key itself is readable, and
 # this directory keeps the other users of this machine out.
