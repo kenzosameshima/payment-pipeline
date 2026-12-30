@@ -3,9 +3,8 @@ spring:
     # Also the name of the service in traces.
     name: payment-service
   datasource:
-    url: jdbc:postgresql://localhost:5432/payments
-    username: payments_user
-    password: payments_pass
+    # Which database, and as whom, has no default: without them the service does not start. The profile "local" has those of a
+    # development machine (application-local.yml).
     driver-class-name: org.postgresql.Driver
   jpa:
     hibernate:
@@ -20,11 +19,10 @@ spring:
         # The default is one thread, so a relay waiting for the broker would hold up every other scheduled task.
         size: 4
   flyway:
-    enabled: true
+    # Migrations are a step of their own, made as the owner of the database (docs/adr/0009-least-privilege.md).
+    enabled: false
     locations: classpath:db/migration
   kafka:
-    # Host-side address of the Redpanda container started by docker compose.
-    bootstrap-servers: localhost:19092
     consumer:
       group-id: payment-service
       # A new consumer group starts from the beginning of the topic: no command is skipped.
