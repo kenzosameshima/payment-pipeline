@@ -7,6 +7,7 @@ import java.time.Duration;
 
 /**
  * @param baseUrl        where the payment provider is
+ * @param apiKey         says to the provider who is asking; empty if it does not want to know
  * @param connectTimeout how long to wait for a connection
  * @param readTimeout    how long to wait for an answer
  * @param lease          how long an operation belongs to the worker that took it. A worker that dies gives it up when
@@ -19,6 +20,7 @@ import java.time.Duration;
 @ConfigurationProperties(prefix = "payments.provider")
 public record ProviderProperties(
         String baseUrl,
+        @DefaultValue("") String apiKey,
         @DefaultValue("1s") Duration connectTimeout,
         @DefaultValue("4s") Duration readTimeout,
         @DefaultValue("15s") Duration lease,
@@ -30,11 +32,23 @@ public record ProviderProperties(
         if (baseUrl == null || baseUrl.isBlank()) {
             throw new IllegalArgumentException("payments.provider.base-url is required");
         }
+        // Checked here because the HTTP client, given a header it cannot send, quotes it in its exception.
+        if (!apiKey.isBlank() && !apiKey.matches("[A-Za-z0-9._~+/=-]+")) {
+            throw new IllegalArgumentException("payments.provider.api-key has characters that a key cannot have");
+        }
         if (maxConcurrentCalls < 1) {
             throw new IllegalArgumentException("payments.provider.max-concurrent-calls must be at least 1");
         }
         if (lease.compareTo(connectTimeout.plus(readTimeout)) <= 0) {
             throw new IllegalArgumentException("payments.provider.lease must be longer than connect-timeout and read-timeout together");
         }
+    }
+
+    /** Without the key, which would otherwise end up in a log. */
+    @Override
+    public String toString() {
+        return "ProviderProperties[baseUrl=" + baseUrl + ", connectTimeout=" + connectTimeout + ", readTimeout=" + readTimeout
+                + ", lease=" + lease + ", maxBackoff=" + maxBackoff + ", httpWait=" + httpWait
+                + ", maxConcurrentCalls=" + maxConcurrentCalls + "]";
     }
 }

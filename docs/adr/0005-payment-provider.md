@@ -46,6 +46,11 @@ currency, which is little in yen and three times as much in Kuwaiti dinars. Now 
 **A currency without a limit is declined too:** nobody has said how much of it is too much, so no amount of it goes to the provider.
 It is an ordinary decline and not an error, so the saga hears of it and rejects the order with the reason, before any stock is held.
 
+**The provider is told who is asking.** Every call has an API key (`payments.provider.api-key`), and the simulator refuses whoever
+does not have it with a `401`; only its health is public. A `401` is one more "unknown": the key can be put right, and then the
+operation is carried out. The client does not follow redirects, because it would take the key along. Reconciliation has the same
+key in a setting of its own, and never sends the provider the token it shows to the services.
+
 **HTTP requests wait, but not for ever.** Authorize, settle and refund call the provider inline and answer `200`. If there is no
 answer the response is `202` with the payment as it was, and the worker carries on. A retry with the same key reports
 the outcome.
@@ -65,6 +70,10 @@ the outcome.
   operation `REFUND`, and fails when it reads one.
 - **The provider here is a simulator** (`services/provider-simulator`). It moves no money and forgets everything,
   idempotency keys included, when it restarts. It must never be deployed as if it were a provider.
+- **Faults on demand are off unless `SIMULATOR_FAULTS_ENABLED=true`,** also in the local stack: whoever may add one can keep every
+  payment waiting. The system tests turn them on.
+- **A wrong key looks like a provider that is down.** Nothing is declined, but nothing goes on either, so the same alert covers it.
+- **The key in `docker-compose.yml`, `dev-provider-key`, is for development.** `PROVIDER_API_KEY` replaces it for both sides.
 
 - **A new currency needs a limit before its first order.** Setting a price in a currency without one is not refused, because the
   order service does not know the limits; its orders are rejected.
@@ -87,4 +96,6 @@ the outcome.
 `ProviderFailureTest` runs against a real PostgreSQL and the simulator over HTTP: a settlement whose answer is lost, a
 process that dies between the call and its record, an answer applied twice, a provider that is down, refusals, voids that
 cross an unanswered authorization or settlement, refunds whose answer is lost, that meet a capture or that are asked for
-at the same time, workers running at the same time, and no transaction open in the call.
+at the same time, workers running at the same time, and no transaction open in the call. `ProviderClientTest` covers the key, and
+`ProviderSimulatorTest` what the simulator refuses: requests without the key, faults that are turned off, and bodies, amounts and
+counts that are too large.

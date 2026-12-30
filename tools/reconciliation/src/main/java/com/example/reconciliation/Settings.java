@@ -6,8 +6,22 @@ import java.time.Duration;
 import java.time.format.DateTimeParseException;
 import java.util.Map;
 
-/** Where to read, with which token, and how recent a change may be before it counts as at rest. */
+/** Where to read, with which credentials, and how recent a change may be before it counts as at rest. */
 final class Settings {
+
+    /**
+     * What a source wants to see before it answers.
+     *
+     * @param setting where it came from, for errors, which must not have the value in them
+     * @param value   null to send none
+     */
+    record Credential(String setting, String value) {
+
+        @Override
+        public String toString() {
+            return setting;
+        }
+    }
 
     private static final String PREFIX = "RECONCILIATION_";
     private static final Duration DEFAULT_GRACE_PERIOD = Duration.ofMinutes(5);
@@ -16,7 +30,10 @@ final class Settings {
     final URI payments;
     final URI ledger;
     final URI provider;
-    final String token;
+    /** For the services only. */
+    final Credential token;
+    /** For the provider only: it is somebody else's system, and the token is not for it. */
+    final Credential providerApiKey;
     final Duration gracePeriod;
 
     private final Map<String, String> environment;
@@ -27,17 +44,22 @@ final class Settings {
         this.payments = url("PAYMENTS_URL");
         this.ledger = url("LEDGER_URL");
         this.provider = url("PROVIDER_URL");
-        this.token = token();
+        this.token = credential("TOKEN", required("TOKEN"));
+        this.providerApiKey = credential("PROVIDER_API_KEY", optional("PROVIDER_API_KEY"));
         this.gracePeriod = gracePeriod();
     }
 
     // There are no default addresses: a forgotten one would compare one environment with another.
     private String required(String name) {
-        String value = environment.getOrDefault(PREFIX + name, "").strip();
+        String value = optional(name);
         if (value.isEmpty()) {
             throw new CannotRunException(PREFIX + name + " is not set");
         }
         return value;
+    }
+
+    private String optional(String name) {
+        return environment.getOrDefault(PREFIX + name, "").strip();
     }
 
     /** The value is not repeated in the error, because it may have a password in it. */
@@ -56,16 +78,15 @@ final class Settings {
     }
 
     /** Checked here because the HTTP client, given a header it cannot send, quotes it in its exception. */
-    private String token() {
-        String token = required("TOKEN");
-        if (!token.matches("[A-Za-z0-9._~+/=-]+")) {
-            throw new CannotRunException(PREFIX + "TOKEN has characters that a token cannot have");
+    private static Credential credential(String name, String value) {
+        if (!value.matches("[A-Za-z0-9._~+/=-]*")) {
+            throw new CannotRunException(PREFIX + name + " has characters that a token cannot have");
         }
-        return token;
+        return new Credential(PREFIX + name, value.isEmpty() ? null : value);
     }
 
     private Duration gracePeriod() {
-        String value = environment.getOrDefault(PREFIX + "GRACE_PERIOD", "").strip();
+        String value = optional("GRACE_PERIOD");
         try {
             Duration period = value.isEmpty() ? DEFAULT_GRACE_PERIOD : Duration.parse(value);
             if (!period.isNegative()) {

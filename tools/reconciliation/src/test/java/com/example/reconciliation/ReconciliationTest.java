@@ -31,6 +31,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class ReconciliationTest {
 
     private static final String LONG_AGO = "2026-01-01T00:00:00.123456Z";
+    private static final String PROVIDER_KEY = "key-of-the-provider";
 
     private final FakeSources sources = new FakeSources();
     private final Map<String, String> environment = new HashMap<>();
@@ -49,7 +50,8 @@ class ReconciliationTest {
     @AfterEach
     void stop() {
         sources.close();
-        assertThat(output() + errors()).as("the token is never printed").doesNotContain(TOKEN).doesNotContain("signature");
+        assertThat(output() + errors()).as("the token is never printed").doesNotContain(TOKEN).doesNotContain("signature")
+                .as("nor is the provider's key").doesNotContain(PROVIDER_KEY);
     }
 
     // ---- exit codes --------------------------------------------------------------------------------------------------
@@ -260,6 +262,47 @@ class ReconciliationTest {
         assertThat(sources.tokensSeenByTheProvider).isNotEmpty().containsOnly("null");
     }
 
+    @Test
+    void theProvidersKeyIsGivenToTheProviderOnly() {
+        environment.put("RECONCILIATION_PROVIDER_API_KEY", PROVIDER_KEY);
+        settledOrder(1, LONG_AGO);
+        sources.put(BALANCES, "USD", balance("10.0000", 1, "10.0000", 1));
+
+        assertThat(run()).as("the services accept only the token").isEqualTo(0);
+
+        assertThat(sources.tokensSeenByTheProvider).isNotEmpty().containsOnly("Bearer " + PROVIDER_KEY);
+    }
+
+    @Test
+    void anEmptyKeyIsNotSent() {
+        environment.put("RECONCILIATION_PROVIDER_API_KEY", " ");
+
+        assertThat(run()).isEqualTo(0);
+        assertThat(sources.tokensSeenByTheProvider).isNotEmpty().containsOnly("null");
+    }
+
+    @Test
+    void aKeyThatCannotBeSentIsTwoAndNotPrinted() {
+        environment.put("RECONCILIATION_PROVIDER_API_KEY", PROVIDER_KEY + "\nmore");
+
+        assertThat(run()).isEqualTo(2);
+        assertThat(errors()).contains("RECONCILIATION_PROVIDER_API_KEY");
+        assertThat(sources.requests).isEmpty();
+    }
+
+    @Test
+    void aProviderThatRefusesTheKeyIsTwoAndSaysThatItIsTheKey() {
+        try (ProviderSimulator simulator = ProviderSimulator.start(0, "another-key", false)) {
+            environment.put("RECONCILIATION_PROVIDER_URL", simulator.url());
+            for (String key : new String[]{"", PROVIDER_KEY}) {
+                environment.put("RECONCILIATION_PROVIDER_API_KEY", key);
+
+                assertThat(run()).isEqualTo(2);
+                assertThat(errors()).contains("401").contains("RECONCILIATION_PROVIDER_API_KEY");
+            }
+        }
+    }
+
     /** What the provider holds has no timestamp, so whatever happens after it was read has to show in the payments. */
     @Test
     void theProviderIsReadToTheEndBeforeThePayments() {
@@ -292,8 +335,9 @@ class ReconciliationTest {
 
     @Test
     void readsTheProviderSimulatorItself() throws Exception {
-        try (ProviderSimulator simulator = ProviderSimulator.start(0); HttpClient http = HttpClient.newHttpClient()) {
+        try (ProviderSimulator simulator = ProviderSimulator.start(0, PROVIDER_KEY, false); HttpClient http = HttpClient.newHttpClient()) {
             environment.put("RECONCILIATION_PROVIDER_URL", simulator.url());
+            environment.put("RECONCILIATION_PROVIDER_API_KEY", PROVIDER_KEY);
             post(http, simulator, "authorizations", "{\"paymentId\":\"P1\",\"amount\":\"10.00\",\"currency\":\"USD\"}");
             post(http, simulator, "captures", "{\"paymentId\":\"P1\"}");
             post(http, simulator, "authorizations", "{\"paymentId\":\"P2\",\"amount\":\"402\",\"currency\":\"USD\"}");
@@ -310,7 +354,8 @@ class ReconciliationTest {
 
     private static void post(HttpClient http, ProviderSimulator simulator, String what, String body) throws Exception {
         HttpRequest request = HttpRequest.newBuilder(URI.create(simulator.url() + "/v1/" + what))
-                .header("Idempotency-Key", what + body).POST(HttpRequest.BodyPublishers.ofString(body)).build();
+                .header("Authorization", "Bearer " + PROVIDER_KEY)
+                .header("Idempotency-Key", (what + body).replaceAll("[^A-Za-z0-9]", "")).POST(HttpRequest.BodyPublishers.ofString(body)).build();
         assertThat(http.send(request, HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(200);
     }
 

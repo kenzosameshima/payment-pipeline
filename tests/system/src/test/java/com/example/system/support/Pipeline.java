@@ -24,6 +24,7 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.stream.Stream;
 
 import static org.awaitility.Awaitility.await;
@@ -44,6 +45,8 @@ public final class Pipeline implements AutoCloseable {
     private final Broker broker = new Broker();
 
     private final KeyPair keys = TestTokens.newKeyPair();
+    /** What the provider wants to see before it answers. Every run has its own. */
+    private final String providerKey = UUID.randomUUID().toString();
     private final Path logs = Path.of("target", "service-logs");
     private final Path publicKey = Path.of("target", "public.pem");
     private Reaper reaper;
@@ -78,13 +81,14 @@ public final class Pipeline implements AutoCloseable {
 
         int providerPort = Ports.free();
         provider = new ServiceProcess("provider-simulator", jar("provider-simulator", "-exec"), "/health", providerPort,
-                Map.of("PORT", String.valueOf(providerPort)), logs, reaper);
+                Map.of("PORT", String.valueOf(providerPort), "PROVIDER_API_KEY", providerKey, "SIMULATOR_FAULTS_ENABLED", "true"), logs, reaper);
         ledger = service("ledger-service", ledgerDatabase, Map.of());
         inventory = service("inventory-service", inventoryDatabase, Map.of());
         // Nothing about the saga is set: the tests prove that its default timeouts are enough.
         orders = service("order-service", orderDatabase, Map.of());
         payments = service("payment-service", paymentDatabase, Map.of(
                 "PAYMENTS_PROVIDER_BASE_URL", provider.url(),
+                "PAYMENTS_PROVIDER_API_KEY", providerKey,
                 // By default an attempt waits 30 s for a connection before it fails. Failing sooner makes a short outage
                 // use up more attempts than a message is allowed for other failures, which is what must not matter.
                 "SPRING_DATASOURCE_HIKARI_CONNECTIONTIMEOUT", "1000"));
@@ -212,7 +216,7 @@ public final class Pipeline implements AutoCloseable {
 
     /** What the provider holds for a payment. It answers with zeros for one it has never heard of. */
     public JsonNode atProvider(String paymentId) {
-        Http.Response response = Http.get(provider.url() + "/v1/payments/" + paymentId, null);
+        Http.Response response = Http.get(provider.url() + "/v1/payments/" + paymentId, providerKey);
         return response.status() == 404
                 ? Http.JSON.valueToTree(Map.of("status", "NONE", "authorizations", 0, "captures", 0, "refunds", 0, "voids", 0))
                 : response.expect(200).json();
@@ -220,7 +224,7 @@ public final class Pipeline implements AutoCloseable {
 
     /** The provider does what the next requests ask, but its answers never arrive. */
     public void loseProviderAnswers(int count) {
-        Http.send("POST", provider.url() + "/simulator/faults", null, Map.of("fault", "LOSE_RESPONSE", "count", count), Map.of()).expect(200);
+        Http.send("POST", provider.url() + "/simulator/faults", providerKey, Map.of("fault", "LOSE_RESPONSE", "count", count), Map.of()).expect(200);
     }
 
     /** A counter of a service, summed over the series whose labels contain this text; 0 if it has not counted yet. */
@@ -247,6 +251,7 @@ public final class Pipeline implements AutoCloseable {
                     "RECONCILIATION_PAYMENTS_URL", payments.url(),
                     "RECONCILIATION_LEDGER_URL", ledger.url(),
                     "RECONCILIATION_PROVIDER_URL", provider.url(),
+                    "RECONCILIATION_PROVIDER_API_KEY", providerKey,
                     "RECONCILIATION_TOKEN", token("reconciliation:read ledger:read"),
                     "RECONCILIATION_GRACE_PERIOD", "PT0S"), out, out);
             return new Reconciled(exitCode, report.toString(StandardCharsets.UTF_8));

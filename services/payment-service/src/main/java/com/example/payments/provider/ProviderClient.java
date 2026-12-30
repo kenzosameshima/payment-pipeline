@@ -22,9 +22,14 @@ public class ProviderClient {
 
     /** @param builder Spring Boot's, so that calls are measured and are steps of the trace they are made in */
     public ProviderClient(ProviderProperties properties, RestClient.Builder builder) {
+        if (!properties.apiKey().isBlank()) {
+            builder.defaultHeaders(headers -> headers.setBearerAuth(properties.apiKey()));
+        }
         this.http = builder
                 .baseUrl(properties.baseUrl())
                 .requestFactory(ClientHttpRequestFactoryBuilder.jdk().build(ClientHttpRequestFactorySettings.defaults()
+                        // The client would take the key along to wherever the answer points.
+                        .withRedirects(ClientHttpRequestFactorySettings.Redirects.DONT_FOLLOW)
                         .withConnectTimeout(properties.connectTimeout())
                         .withReadTimeout(properties.readTimeout())))
                 .build();

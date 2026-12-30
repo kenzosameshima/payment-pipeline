@@ -203,13 +203,17 @@ services:
       redpanda-setup:
         condition: service_completed_successfully
 
-  # Stands in for an external payment provider. It keeps everything in memory.
+  # Stands in for an external payment provider. It keeps everything in memory. To make it fail on demand, start the stack with
+  # SIMULATOR_FAULTS_ENABLED=true.
   provider-simulator:
     build:
       context: .
       dockerfile: services/provider-simulator/Dockerfile
     ports:
       - "8090:8090"
+    environment:
+      PROVIDER_API_KEY: ${PROVIDER_API_KEY:-dev-provider-key}
+      SIMULATOR_FAULTS_ENABLED: "${SIMULATOR_FAULTS_ENABLED:-false}"
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:8090/health | grep -q UP"]
       interval: 10s
@@ -251,6 +255,7 @@ services:
       <<: [*token-settings, *kafka-login]
       SPRING_KAFKA_PROPERTIES_SASL_JAAS_CONFIG: org.apache.kafka.common.security.scram.ScramLoginModule required username="payment-service" password="payment_kafka_pass";
       PAYMENTS_PROVIDER_BASE_URL: http://provider-simulator:8090
+      PAYMENTS_PROVIDER_API_KEY: ${PROVIDER_API_KEY:-dev-provider-key}
     depends_on:
       payment-migrations:
         condition: service_completed_successfully
