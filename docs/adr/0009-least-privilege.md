@@ -17,16 +17,20 @@ The broker asked nobody who they were. Whoever reached it could command a paymen
 ends. The service never sees that password. It logs in as another user, starts only when the step has succeeded, and has its own
 Flyway turned off.
 
-**The service's user reads and writes rows, and owns nothing.** It cannot create, change or drop a table, empty one with
-`TRUNCATE`, or turn off a trigger. Two kinds of tables are closed further:
+**The service's user reads, adds and changes rows, and owns nothing.** It cannot create, change or drop a table, empty one with
+`TRUNCATE`, or turn off a trigger. Some tables are closed further:
 
 | Tables | The service may |
 |--------|-----------------|
 | Append-only: the journal, the prices, the operators' interventions, the refund requests | read and add |
 | `*_status_changes`, `flyway_schema_history` | only read. A trigger with its owner's rights writes the histories |
+| `orders`, `payments` | read, add, and change only the columns that change. Not what is settled when the row is made: its id, owner, amount, currency and time, an order's idempotency key and fingerprint, a payment's order and merchant reference |
+
+It deletes only from `outbox_events` and `processed_events`, whose rows expire.
 
 **Rights are worked out after every migration.** [`database/afterMigrate.sql`](../../database/afterMigrate.sql) takes all rights back
-and grants them again, for whatever tables there are then, so a new table needs no line of its own. An append-only table is
+and grants them again, for whatever tables there are then, so a new table needs no line of its own, unless its rows expire or some
+of its columns must not change. An append-only table is
 recognised by its trigger, whose function is called `refuse_..._change`, and a history by its name.
 
 **Everybody logs in to the broker, as themselves.** Each service has a user (SASL, SCRAM-SHA-256), and what is not allowed is
@@ -64,14 +68,17 @@ their native libraries there.
 - **A forgotten broker address does not stop a service.** Kafka's client then looks for one on `localhost:9092`, and goes on looking.
 - **What makes the token for Prometheus starts as root,** with five capabilities, because on Linux only the owner of the private key can
   read it. It hands a copy to an unprivileged user and goes on as that user, without any. Only its init process stays root, to pass
-  on the signal to stop. It reads a new key pair when it is started
-  again, no longer by itself.
+  on the signal to stop. It reads a new key pair when it is started again, no longer by itself.
 - **The service still writes the data that changes.** Whoever has its user can set an order to `CONFIRMED`. They cannot do it
   without leaving a row that says it was done outside the service, unless they also say otherwise: the cause in the history is what
   the service says it is. The time and the statuses are not.
 - **The passwords in `docker-compose.yml` are for development.** A deployment gets them from its secret store.
 - **A migration has to work with the version that is still running,** because it runs before the service is replaced. That
   was so before, too.
+- **The rights to the columns of `payments` are an exception: stop every old instance of the payment service first,** as for V3 of the
+  [ledger](../../services/ledger-service/README.md). An old one names the amount, currency, merchant reference and creation time in
+  every update, although they stay the same, and PostgreSQL refuses that without the right to them. The rights change in the migration
+  step, before the new service starts, so no payment could be authorized or settled until then.
 - **The operator can write to every topic,** because publishing a dead letter again is their work. The console itself asks for no
   login.
 - **Traffic to the broker is encrypted, and its clients check who it is.** Both listeners and the admin API, through which `rpk`
