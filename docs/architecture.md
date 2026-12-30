@@ -88,7 +88,7 @@ flowchart LR
     inventoryEvents --> orders
     api -.->|"messages given up on"| deadLetters
 
-    payments -->|"HTTP with Idempotency-Key"| provider
+    payments -->|"Bearer API key, Idempotency-Key"| provider
 
     orders -->|"order_app"| ordersDb
     payments -->|"payments_app"| paymentsDb
@@ -99,7 +99,7 @@ flowchart LR
     reconciliation -.->|"export API"| orders
     reconciliation -.->|"export API"| payments
     reconciliation -.->|"entries, balance check"| ledger
-    reconciliation -.->|"payments held"| provider
+    reconciliation -.->|"payments held, Bearer API key"| provider
 
     metricsToken -->|"token file"| prometheus
     prometheus -->|"scrapes metrics"| api
@@ -115,6 +115,8 @@ flowchart LR
 - **The owner of a database is not its user.** Flyway migrates as the owner (`order_user`, `payments_user`, `inventory_user`,
   `ledger_user`) and ends. The service logs in as the restricted `*_app` user, whose rights
   [`database/afterMigrate.sql`](../database/afterMigrate.sql) works out again after every migration.
+- **The provider knows who is asking.** The payment service and the reconciliation send it an API key as a Bearer token. It is not
+  one of the JWTs above, and those are never sent to the provider.
 - **Topics, broker users and ACLs are made once by a step of their own**, [`kafka/setup.sh`](../kafka/setup.sh). Topics do not make
   themselves, so a misspelt name is an error.
 - **The observability overlay is optional.** Without it the stack runs the same and sends no traces.
@@ -438,7 +440,7 @@ run reads everything into memory, which suits this pipeline and not a large one.
 | HTTP | Each service is a JWT resource server that checks signature, issuer, audience and expiry locally. A route that is not in its `AccessRules` is denied |
 | Ownership | An order and an idempotency key belong to the token's subject. Somebody else's order answers `404`, like one that does not exist |
 | Money | The amount comes from the server's prices. No route makes a payment; only the saga's command does, and each currency has its limit |
-| Database | A service's user reads and writes rows and owns nothing. It cannot change a table or turn off a trigger |
+| Database | A service's user reads, adds and changes rows and owns nothing. It cannot change a table or turn off a trigger. It can `DELETE` only from `outbox_events` and `processed_events`, whose expired rows it purges. On `orders` and `payments` it has `UPDATE` only on the columns that change, so not on the owner, the amount, the currency or which order a payment is for |
 | Evidence | The journal, prices, interventions and refund requests can only be added to. The status histories of orders and payments are written by a trigger, and the service can only read them |
 | Broker | TLS, a SCRAM login per service, and ACLs: only the order service can command, and only the payment service can say that money moved |
 
@@ -448,14 +450,15 @@ replaced. And a compromised service can still change the rows it has to change, 
 
 **What is for development only, stated plainly:**
 
-- The passwords are in `docker-compose.yml`, and tokens are signed with a key made by `scripts/dev-token.sh`. A deployment needs a
-  secret store and an identity provider.
-- Only the broker's traffic is encrypted. The HTTP APIs, the calls to the simulator and the database connections are not, and the
-  ports of the APIs and databases are not limited to the local machine.
-- The Redpanda Console and the observability pages ask for no login, so they listen on the local machine only. The console can write to every topic.
+- The passwords and the provider's default API key are in `docker-compose.yml`, which is why every port it opens on the host is bound
+  to `127.0.0.1` only. Tokens are signed with a key made by `scripts/dev-token.sh`. A deployment needs a secret store and an identity
+  provider.
+- Only the broker's traffic is encrypted. The HTTP APIs, the calls to the simulator and the database connections are not.
+- The Redpanda Console and the observability pages ask for no login, and are protected only by being bound to `127.0.0.1` too. The console can write to every topic.
 - `metrics-token` can read the private development key.
 - The broker is a single node, its certificate lasts a year, and the provider simulator moves no money and forgets everything when it restarts.
-- A service started by itself, outside the compose stack, migrates and runs as the owner of its database.
+- A service started by itself, outside the compose stack, has no default database and does not migrate. To run Flyway and
+  log in as the owner, with the development passwords, it has to be given the Spring profile `local` (`SPRING_PROFILES_ACTIVE=local`).
 
 ### 7. A trace stored with the work that waits, not only in headers
 

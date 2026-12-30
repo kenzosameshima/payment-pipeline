@@ -5,7 +5,7 @@ duplicate messages, partial failures, participants that never answer, and broker
 through Kafka (Redpanda locally) using the transactional outbox, idempotent consumers, and an orchestrated saga
 with compensation and timeouts.
 
-> Status: work in progress. Milestones 1 to 8 are done (hardened base, transactional outbox, idempotent consumers,
+> Status: Milestones 1 to 8 are done (hardened base, transactional outbox, idempotent consumers,
 > order saga, failure injection, refunds with a double-entry ledger, observability and load testing, architecture write-up); see [docs/roadmap.md](docs/roadmap.md). Design decisions are in [docs/adr](docs/adr).
 
 ## Architecture
