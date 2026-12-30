@@ -100,6 +100,22 @@ class PaymentHistoryTest {
     }
 
     @Test
+    void whatIsPaidStays() {
+        UUID order = UUID.randomUUID();
+        commands.handle(Commands.authorize(order, "10", "USD"));
+        UUID payment = paymentOf(order);
+        String orderless = OrderlessPayments.create(jdbc);
+
+        for (String change : List.of("amount = 0.01", "currency = 'JPY'", "order_id = gen_random_uuid()", "order_id = NULL", "merchant_reference = 'another'",
+                "status = 'SETTLED', amount = 0.01")) {
+            assertThatThrownBy(() -> jdbc.update("UPDATE payments SET " + change + " WHERE id = ?", payment)).as(change)
+                    .isInstanceOf(DataAccessException.class).hasMessageContaining("cannot be changed");
+        }
+        assertThatThrownBy(() -> jdbc.update("UPDATE payments SET order_id = gen_random_uuid() WHERE id = ?::uuid", orderless))
+                .as("a payment for no order does not become an order's").hasMessageContaining("cannot be changed");
+    }
+
+    @Test
     void operatorsReadIt() {
         String id = OrderlessPayments.create(jdbc);
         String path = "/api/v1/payments/" + id + "/history";
