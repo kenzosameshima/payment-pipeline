@@ -126,6 +126,8 @@ jobs:
           severity: HIGH,CRITICAL
           ignore-unfixed: true
           exit-code: '1'
+          # What is accepted for now, each with its reason and an end date.
+          trivyignores: '.trivyignore.yaml'
 
       # The Dockerfiles. Trivy has no rules for Compose files. It runs also when the dependencies have findings.
       - name: Scan the configuration
@@ -189,3 +191,5 @@ jobs:
           severity: HIGH,CRITICAL
           ignore-unfixed: true
           exit-code: '1'
+          # What is accepted for now, each with its reason and an end date.
+          trivyignores: '.trivyignore.yaml'
