@@ -49,8 +49,8 @@ known and are not vulnerabilities to report:
 - `scripts/dev-token.sh` makes a key pair in `.dev-keys/` and mints tokens of any identity and scope with it. A deployment trusts a
   real identity provider instead.
 - `scripts/dev-certs.sh` makes a local certificate authority and the broker's certificate in `.dev-certs/`. A deployment brings its own.
-- `provider-simulator` stands in for an external payment provider. It asks nobody to log in, keeps everything in memory and is not
-  meant for production.
-- HTTP between the services and the connections to the databases are not encrypted, and PostgreSQL, the APIs and other ports are
-  published on the host. Use the stack on a machine and network you trust.
+- `provider-simulator` stands in for an external payment provider. It requires an API key, whose development default is public in
+  `docker-compose.yml`, keeps everything in memory and is not meant for production.
+- The ports that Compose publishes on the host are bound to `127.0.0.1` only. Inside the Compose network, HTTP between the services
+  and the connections to the databases are not encrypted.
 - The observability pages (Grafana, Prometheus, Jaeger) and Redpanda Console ask for no login. They listen on `127.0.0.1` only.
