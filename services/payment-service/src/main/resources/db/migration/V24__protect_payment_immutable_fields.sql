@@ -6,7 +6,7 @@ END
 $$;
 
 -- Not named refuse_..._change: that name would take away the service's right to update payments at all (see
--- database/afterMigrate.sql). The service writes some of these columns again with every update, unchanged, which is allowed.
+-- database/afterMigrate.sql). Writing the same value again is allowed.
 CREATE TRIGGER payments_fields_immutable BEFORE UPDATE ON payments
     FOR EACH ROW
     WHEN ((OLD.amount, OLD.currency, OLD.order_id, OLD.merchant_reference)

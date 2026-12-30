@@ -23,12 +23,13 @@ BEGIN
     END LOOP;
 
     -- Columns that are written once, when the row is made. The right to every other column is given one by one, because a right to
-    -- the table covers all of them. Of a payment, the service writes merchant_reference, amount, currency and created_at again with
-    -- every update, unchanged, so it needs the right to; a trigger refuses another value in the first three.
+    -- the table covers all of them. PostgreSQL asks for the right to a column even if its value stays the same, so the payment
+    -- service's entity marks these as not updatable: otherwise Hibernate would name them in every update.
     FOR known IN
         SELECT c.oid::regclass AS name, string_agg(quote_ident(a.attname), ', ' ORDER BY a.attnum) AS changeable
         FROM (VALUES ('orders', ARRAY['id', 'owner', 'idempotency_key', 'request_fingerprint', 'amount', 'currency', 'created_at']),
-                     ('payments', ARRAY['id', 'owner', 'order_id'])) AS written_once (table_name, columns)
+                     ('payments', ARRAY['id', 'owner', 'order_id', 'merchant_reference', 'amount', 'currency', 'created_at']))
+             AS written_once (table_name, columns)
         JOIN pg_class c ON c.relname = written_once.table_name AND c.relnamespace = 'public'::regnamespace AND c.relkind = 'r'
         JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped AND a.attname <> ALL (written_once.columns)
         GROUP BY c.oid

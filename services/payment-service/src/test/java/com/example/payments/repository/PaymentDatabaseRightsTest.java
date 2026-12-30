@@ -73,7 +73,7 @@ class PaymentDatabaseRightsTest {
     @Autowired
     private JdbcTemplate jdbc;
 
-    /** Hibernate writes every column of a payment it saves, also those that did not change, so this needs the rights to them. */
+    /** Hibernate writes every updatable column of a payment it saves, changed or not, so the entity has to agree with the rights. */
     @Test
     void theServiceCanDoItsWork() {
         UUID order = UUID.randomUUID();
@@ -124,7 +124,12 @@ class PaymentDatabaseRightsTest {
                 "DELETE FROM voided_orders",
                 "UPDATE payments SET order_id = gen_random_uuid()",
                 "UPDATE payments SET owner = 'mallory'",
-                "UPDATE payments SET id = gen_random_uuid()")) {
+                "UPDATE payments SET id = gen_random_uuid()",
+                "UPDATE payments SET created_at = now()",
+                "UPDATE payments SET amount = 0.01",
+                "UPDATE payments SET currency = 'EUR'",
+                "UPDATE payments SET merchant_reference = 'x'",
+                "UPDATE payments SET status = 'SETTLED', amount = 0.01")) {
             assertThatThrownBy(() -> jdbc.execute(statement)).as(statement).isInstanceOf(DataAccessException.class)
                     .rootCause().hasMessageContaining("permission denied");
         }
