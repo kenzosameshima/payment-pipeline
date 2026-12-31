@@ -47,6 +47,7 @@ The trace id is in every log line of a request or message, whether it is recorde
 | Suite | What it proves |
 |-------|----------------|
 | `TracesTest` | With real tracing: what is stored, that resumed work is a step of the stored trace, that an unrecorded trace stays so, failures, unusable values, and that health checks and polling leave nothing |
+| `TraceExportTest` | A finished step really reaches the configured endpoint, over HTTP |
 
 ```bash
 ./mvnw -pl libs/observability test    # does not need Docker

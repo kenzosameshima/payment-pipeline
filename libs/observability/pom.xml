@@ -29,6 +29,19 @@
             <groupId>io.opentelemetry</groupId>
             <artifactId>opentelemetry-exporter-otlp</artifactId>
             <scope>runtime</scope>
+            <exclusions>
+                <!-- Its OkHttp needs a newer Kotlin than the one Spring Boot brings. -->
+                <exclusion>
+                    <groupId>io.opentelemetry</groupId>
+                    <artifactId>opentelemetry-exporter-sender-okhttp</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
+        <!-- Sends them with Java's own HTTP client instead. -->
+        <dependency>
+            <groupId>io.opentelemetry</groupId>
+            <artifactId>opentelemetry-exporter-sender-jdk</artifactId>
+            <scope>runtime</scope>
         </dependency>
         <!-- Only to recognise requests to the actuator; every service that has an HTTP API brings it. -->
         <dependency>
