@@ -5,6 +5,7 @@ import com.example.inventory.commands.InventoryCommandHandler;
 import com.example.inventory.stock.StockLevel;
 import com.example.inventory.support.Commands;
 import com.example.inventory.support.PostgresTestConfig;
+import com.jayway.jsonpath.JsonPath;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -13,7 +14,9 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 
 import java.util.List;
@@ -83,6 +86,33 @@ class StockControllerTest {
         ResponseEntity<String> response = http.getForEntity("/api/v1/stock/" + sku("MISSING"), String.class);
 
         assertThat(response.getStatusCode().value()).isEqualTo(404);
+        assertThat(JsonPath.<String>read(response.getBody(), "$.detail")).as("does not repeat what was asked for").isEqualTo("Stock record not found");
+    }
+
+    @Test
+    void answersBadRequestForASkuThatIsNotAName() {
+        for (String bad : List.of("SKU\u0001", "SKU\u007f", "SKU\u0085")) {
+            ResponseEntity<String> read = http.getForEntity("/api/v1/stock/{sku}", String.class, bad);
+            ResponseEntity<String> write = http.exchange("/api/v1/stock/{sku}", HttpMethod.PUT, new HttpEntity<>(Map.of("available", 1)), String.class, bad);
+
+            assertThat(read.getStatusCode().value()).isEqualTo(400);
+            assertThat(write.getStatusCode().value()).isEqualTo(400);
+        }
+    }
+
+    @Test
+    void answersBadRequestForABodyItCannotRead() {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        String path = "/api/v1/stock/" + sku("BAD");
+
+        for (String body : List.of("{not json", "", "{\"available\":\"many\"}")) {
+            ResponseEntity<String> response = http.exchange(path, HttpMethod.PUT, new HttpEntity<>(body, headers), String.class);
+
+            assertThat(response.getStatusCode().value()).as(body).isEqualTo(400);
+            assertThat(response.getHeaders().getContentType()).as(body).isEqualTo(MediaType.APPLICATION_PROBLEM_JSON);
+            assertThat(JsonPath.<String>read(response.getBody(), "$.detail")).as(body).isEqualTo("The request body is missing or is not valid");
+        }
     }
 
     @Test
@@ -155,8 +185,10 @@ class StockControllerTest {
         String notFound = http.getForEntity("/api/v1/stock/" + sku("MISSING"), String.class).getBody();
         String unauthenticated = anonymous.getForEntity("/api/v1/stock", String.class).getBody();
 
-        assertThat(notFound).contains("\"status\":404", "\"error\":\"Not Found\"", "\"path\":");
-        assertThat(unauthenticated).contains("\"status\":401", "\"error\":\"Unauthorized\"", "\"path\":");
+        assertThat(notFound).contains("\"status\":404", "\"title\":\"Not Found\"", "\"instance\":");
+        assertThat(unauthenticated).contains("\"status\":401", "\"title\":\"Unauthorized\"", "\"instance\":");
+        assertThat(as(anonymous, "alice", "orders:read").getForEntity("/api/v1/stock", String.class).getBody())
+                .contains("\"status\":403", "\"title\":\"Forbidden\"", "\"instance\":");
     }
 
     /** Everything else it needs is there, so the key is what stops it. */

@@ -14,6 +14,7 @@ class AccessConfig {
         return new AccessRules()
                 .allow(HttpMethod.GET, "/api/v1/stock", "stock:read", "stock:operate")
                 .allow(HttpMethod.GET, "/api/v1/stock/{sku}", "stock:read", "stock:operate")
+                .allow(HttpMethod.GET, "/api/v1/stock/{sku}/history", "stock:operate")
                 .allow(HttpMethod.PUT, "/api/v1/stock/{sku}", "stock:operate");
     }
 }

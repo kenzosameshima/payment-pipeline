@@ -29,11 +29,12 @@ COPY services/payment-service/src services/payment-service/src
 RUN --mount=type=cache,target=/root/.m2 mvn -B -q -pl services/payment-service -am package -DskipTests
 
 # Runtime stage
-FROM eclipse-temurin:21-jre-alpine
+FROM eclipse-temurin:21-jre-alpine AS runtime
 
 # Kafka's snappy and zstd codecs load glibc-linked native libraries, and Alpine uses musl. Without this,
 # a consumer fails with UnsatisfiedLinkError on the first compressed record it fetches.
-RUN apk add --no-cache libc6-compat libstdc++
+# The base image is rebuilt less often than Alpine fixes its packages, so they are upgraded here.
+RUN apk upgrade --no-cache && apk add --no-cache libc6-compat libstdc++
 
 WORKDIR /app
 COPY --from=builder /build/services/payment-service/target/payment-service-*.jar app.jar

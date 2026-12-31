@@ -29,12 +29,13 @@ The API starts on `http://localhost:8080` and PostgreSQL is configured automatic
    docker compose up -d postgres
    ```
 
-2. **Run the application** (from the repository root). It does not start without a key and an issuer to verify tokens with:
+2. **Run the application** (from the repository root). It does not start without a key and an issuer to verify tokens with, nor
+   without a database. The profile `local` has the one started above, and migrates it as its owner:
    ```bash
    scripts/dev-token.sh --keys      # makes the local key pair on first use
    export SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_PUBLICKEYLOCATION=file:../../.dev-keys/public.pem   # the service runs in its module directory
    export HTTPSECURITY_ISSUER=https://payment-pipeline.localhost/dev
-   ./mvnw -pl services/payment-service spring-boot:run
+   SPRING_PROFILES_ACTIVE=local ./mvnw -pl services/payment-service spring-boot:run
    ```
 
    Without a broker the API works, but no command arrives and no event leaves. To use the one of the local stack, start it with

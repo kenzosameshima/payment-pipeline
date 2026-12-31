@@ -5,8 +5,8 @@ duplicate messages, partial failures, participants that never answer, and broker
 through Kafka (Redpanda locally) using the transactional outbox, idempotent consumers, and an orchestrated saga
 with compensation and timeouts.
 
-> Status: work in progress. Milestones 1 to 7 are done (hardened base, transactional outbox, idempotent consumers,
-> order saga, failure injection, refunds with a double-entry ledger, observability and load testing); see [docs/roadmap.md](docs/roadmap.md). Design decisions are in [docs/adr](docs/adr).
+> Status: Milestones 1 to 8 are done (hardened base, transactional outbox, idempotent consumers,
+> order saga, failure injection, refunds with a double-entry ledger, observability and load testing, architecture write-up); see [docs/roadmap.md](docs/roadmap.md). Design decisions are in [docs/adr](docs/adr).
 
 ## Architecture
 
@@ -57,6 +57,7 @@ the caller that placed it, and so does an idempotency key. Nobody makes a paymen
 | `contracts` | One example of every Kafka message, which producers and consumers are both tested against |
 | `database` | The rights of each service's database user, applied with the migrations |
 | `kafka` | The broker's settings, topics, users and what each user may do |
+| `docs/architecture.md` | How it fits together: architecture and sequence diagrams, trade-offs, and what the load tests found |
 | `docs/adr` | Architecture decision records |
 | `docs/operations.md` | How to watch the stack, find one order, and act on each alert |
 | `observability` | Alert rules with their tests, and the Grafana dashboard |

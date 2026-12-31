@@ -14,6 +14,7 @@ export RECONCILIATION_ORDERS_URL=http://localhost:8083
 export RECONCILIATION_PAYMENTS_URL=http://localhost:8080
 export RECONCILIATION_LEDGER_URL=http://localhost:8081
 export RECONCILIATION_PROVIDER_URL=http://localhost:8090
+export RECONCILIATION_PROVIDER_API_KEY=dev-provider-key      # or what PROVIDER_API_KEY was when the stack was started
 export RECONCILIATION_TOKEN=$(scripts/dev-token.sh reconciliation reconciliation:read ledger:read)
 
 java -jar tools/reconciliation/target/reconciliation-*-exec.jar
@@ -31,13 +32,14 @@ Compared 120 orders, 124 payments, 98 ledger entries, 2 balances and 119 payment
 |---------|---------|---------|
 | `RECONCILIATION_ORDERS_URL`, `_PAYMENTS_URL`, `_LEDGER_URL`, `_PROVIDER_URL` | none, required | Where to read. There are no defaults, so that a forgotten one cannot compare two environments |
 | `RECONCILIATION_TOKEN` | none, required | A token with `reconciliation:read` and `ledger:read`, which can change nothing. It is never printed, and not sent to the provider. It has to stay valid for the whole run |
+| `RECONCILIATION_PROVIDER_API_KEY` | none | What the provider wants to see before it answers. It is never printed, and sent to the provider only. Without it, no key is sent |
 | `RECONCILIATION_GRACE_PERIOD` | `PT5M` | How long before the start of the run a record must have changed to count as at rest (ISO 8601 duration) |
 
 | Exit code | Meaning |
 |-----------|---------|
 | `0` | Everything at rest agrees. There may still be lines `IN_FLIGHT` and `NEEDS_ATTENTION` |
 | `1` | There are disagreements |
-| `2` | It could not run: a setting is missing, a source did not answer, refused the token or returned something that is not as agreed. The reason is on standard error, and nothing is known about the data |
+| `2` | It could not run: a setting is missing, a source did not answer, refused the token or the key, or returned something that is not as agreed. The reason is on standard error, and nothing is known about the data |
 
 Java itself also exits with `1` if it cannot find or start the jar. A run that took place ends with the line `Compared ...`.
 

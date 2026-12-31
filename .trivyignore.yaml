@@ -1,0 +1,70 @@
+# Findings that the CI scans accept for a limited time, read by .github/workflows/security.yml.
+#
+# Only for what needs a major upgrade, which is done by hand (see .github/dependabot.yml), and that this code cannot reach.
+# What a patch or minor update fixes is not listed here: update it. Each statement is a claim about the code; when a change makes
+# one false, remove its entry. From the day in expired_at Trivy reports the finding again, and the reasons have to be checked anew.
+vulnerabilities:
+  - id: CVE-2026-111108
+    purls:
+      - pkg:maven/org.apache.kafka/kafka-clients
+    expired_at: 2027-03-31
+    statement: >-
+      Fixed in 4.2.2. Although the advisory describes broker request parsing, the generated protocol reader code also ships in
+      kafka-clients. The mitigation here is the verified SASL_SSL TLS connection against a pinned CA (configured in
+      docker-compose.yml and deployment environments, not in application.yml), so clients talk only to the trusted Redpanda broker.
+
+  - id: CVE-2026-111115
+    purls:
+      - pkg:maven/org.apache.kafka/kafka-clients
+    expired_at: 2027-03-31
+    statement: >-
+      Fixed in 4.2.2. Although the advisory describes broker header parsing, the generated protocol reader code also ships in
+      kafka-clients. The mitigation here is the verified SASL_SSL TLS connection against a pinned CA (configured in
+      docker-compose.yml and deployment environments, not in application.yml), so clients talk only to the trusted Redpanda broker.
+
+  - id: CVE-2026-59414
+    purls:
+      - pkg:maven/org.springframework.boot/spring-boot-autoconfigure
+      - pkg:maven/org.springframework.boot/spring-boot-actuator-autoconfigure
+    expired_at: 2027-03-31
+    statement: >-
+      Fixed in Spring Boot 4.0.10 and 4.1.3 (no 3.5.x fix listed; hidden by ignore-unfixed in the blocking step, tracked here for
+      the advisory unfixed scan). Affects EndpointRequest and PathRequest trailing-slash handling; neither class is used anywhere
+      in this repository, and http-security matches literal paths and ends with anyRequest().denyAll().
+
+  - id: CVE-2026-47884
+    purls:
+      - pkg:maven/org.springframework/spring-webmvc
+    expired_at: 2027-03-31
+    statement: >-
+      Fixed in 7.0.9. Needs XsltView. There are no XSLT or other views; the controllers are all @RestController.
+
+  - id: CVE-2026-47890
+    purls:
+      - pkg:maven/org.springframework/spring-webmvc
+    expired_at: 2027-03-31
+    statement: >-
+      Fixed in 7.0.9. Needs server-sent events with view fragments. The services send neither.
+
+  - id: CVE-2026-59313
+    purls:
+      - pkg:maven/org.springframework/spring-webmvc
+    expired_at: 2027-03-31
+    statement: >-
+      Fixed in 7.0.9. Needs server-sent events from the functional web framework. There is no RouterFunction and no server-sent
+      event.
+
+  - id: CVE-2026-59282
+    purls:
+      - pkg:maven/org.springframework/spring-beans
+    expired_at: 2027-03-31
+    statement: >-
+      Fixed in 7.0.9. Needs data binding of property paths that a client chooses. Requests are bound from JSON bodies, path
+      variables and single query parameters, never from forms or property paths.
+
+  - id: CVE-2026-47889
+    purls:
+      - pkg:maven/org.springframework/spring-web
+    expired_at: 2027-03-31
+    statement: >-
+      Fixed in 7.0.9. Needs WebFlux on Jetty. The services use Spring MVC on Tomcat.

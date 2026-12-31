@@ -72,8 +72,8 @@ class ProducedEventsContractTest {
 
     /** An order for one GADGET-9 and two WIDGET-1, with this many of the second in stock. */
     private UUID reserve(int widgets) {
-        inventory.setAvailable("GADGET-9", 10, MessagingTime.now());
-        inventory.setAvailable("WIDGET-1", widgets, MessagingTime.now());
+        inventory.setAvailable("GADGET-9", 10, "olga", MessagingTime.now());
+        inventory.setAvailable("WIDGET-1", widgets, "olga", MessagingTime.now());
         UUID orderId = UUID.randomUUID();
         handler.handle(Commands.reserve(orderId, item("GADGET-9", 1), item("WIDGET-1", 2)));
         return orderId;

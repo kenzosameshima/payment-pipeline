@@ -26,9 +26,21 @@ AccessRules accessRules() {
 
 - **A route that is not listed is denied**, method by method: `401` without a token, `403` with one, whatever its
   scopes. So an unknown path, or a method a path does not have, answers `403` and not `404` or `405`.
-- `AccessRules` cannot make a route public. Only `/actuator/health/**` is, and `/actuator/prometheus` needs the scope
-  `metrics:read`; both rules are in the library.
+- `AccessRules` cannot make a route public. Only `/actuator/health` and what is below it are, for `GET` and `HEAD`; any
+  other method there is denied. `GET /actuator/prometheus` needs the scope `metrics:read`. These rules are in the library.
 - There is no session, no cookie, no CSRF token and no login page.
+
+## Response headers
+
+Every response, refusals included, tells a browser that is made to open it to do nothing with it:
+
+| Header | Value |
+|--------|-------|
+| `Content-Security-Policy` | `default-src 'none'; frame-ancestors 'none'` |
+| `Referrer-Policy` | `no-referrer` |
+
+Spring Security's own are kept: `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY` and a `Cache-Control` with
+`no-store`.
 
 ## Knowing the caller
 
@@ -64,6 +76,9 @@ the network. The library refuses to start with that combination.
 Signed with RS256 by the configured key, `iss` and `aud` as above, an `exp` in the future (60 seconds of clock skew are
 allowed), a `sub` of 1 to 255 characters, and the scopes in `scope` (a space-separated string) or `scp`.
 
+The `sub` must not be blank or contain a control character, such as a line break: it is written to logs and histories, where
+one could pass for a line of its own. A token with such a `sub` is refused with `401`.
+
 ## Refusals
 
 `401` and `403` go through the service's own error handling, so they look like its other errors. They never say why a
@@ -84,7 +99,7 @@ TestRestTemplate alice = TestTokens.as(http, "alice", "orders:write", "orders:re
 
 | Suite | What it proves |
 |-------|----------------|
-| `HttpSecurityTest` | Over HTTP: every kind of token that must be refused, missing scopes, routes without a rule, health and metrics, no session, a caller that cannot name itself, refusals that give nothing away |
+| `HttpSecurityTest` | Over HTTP: every kind of token that must be refused, missing scopes, routes without a rule, health (`GET` and `HEAD` only) and metrics, no session, a caller that cannot name itself, the response headers, refusals that give nothing away |
 | `HttpSecurityStartupTest` | No start without a key, an issuer or an audience, or with a key that would be ignored; a server error while the key set cannot be read |
 
 ```bash

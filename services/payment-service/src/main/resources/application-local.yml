@@ -1,0 +1,19 @@
+# For running the service by itself on a development machine, against the containers of docker-compose.yml:
+#   SPRING_PROFILES_ACTIVE=local
+# Here it migrates its database, as the owner. Nothing else may use this profile (docs/adr/0009-least-privilege.md).
+spring:
+  datasource:
+    # postgres in docker-compose.yml.
+    url: jdbc:postgresql://localhost:5432/payments
+    username: payments_user
+    password: payments_pass
+  flyway:
+    enabled: true
+  kafka:
+    # Host-side address of the Redpanda container.
+    bootstrap-servers: localhost:19092
+
+payments:
+  provider:
+    # What docker-compose.yml gives the simulator unless PROVIDER_API_KEY says otherwise.
+    api-key: ${PROVIDER_API_KEY:dev-provider-key}

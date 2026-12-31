@@ -18,5 +18,5 @@ Each milestone is shippable on its own.
    An operator gives the money of an order back, once and in full; every settlement and refund is an immutable, balanced entry.
 7. **Observability and load testing.** *(done, see [ADR 0008](adr/0008-distributed-tracing.md), [Operating the pipeline](operations.md) and [the load test](../tests/load/README.md))*
    OpenTelemetry traces across services, alerts, a Grafana dashboard, and a k6 run with one documented bottleneck and fix.
-8. **Write-up.** Architecture and sequence diagrams, trade-offs (saga vs 2PC,
-   at-least-once delivery plus idempotency).
+8. **Write-up.** *(done, see [Architecture and trade-offs](architecture.md))*
+   Architecture and sequence diagrams, trade-offs (saga vs 2PC, at-least-once delivery plus idempotency).

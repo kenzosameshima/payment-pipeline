@@ -1,5 +1,6 @@
 package com.example.reconciliation;
 
+import com.example.reconciliation.Settings.Credential;
 import com.example.reconciliation.Snapshot.Balance;
 import com.example.reconciliation.Snapshot.LedgerEntry;
 import com.example.reconciliation.Snapshot.Money;
@@ -66,7 +67,7 @@ final class Sources implements AutoCloseable {
      * timestamps of the records that are read later.
      */
     Snapshot read() {
-        List<ProviderPayment> held = pages(settings.provider, "/v1/payments", null, "paymentId", Sources::providerPayment);
+        List<ProviderPayment> held = pages(settings.provider, "/v1/payments", settings.providerApiKey, "paymentId", Sources::providerPayment);
         List<Balance> balances = balances();
         List<LedgerEntry> entries = pages(settings.ledger, "/api/v1/ledger/entries", settings.token, "paymentId", Sources::entry);
         List<Payment> payments = pages(settings.payments, "/api/v1/payments/export", settings.token, "id", Sources::payment);
@@ -178,13 +179,13 @@ final class Sources implements AutoCloseable {
      * Follows the pages until an empty one. The cursor is the last id received, whatever it is: what order ids are in is
      * the source's business. An id that comes twice means that the pages do not advance.
      */
-    private <T> List<T> pages(URI source, String path, String token, String idField, Function<JsonNode, T> record) {
+    private <T> List<T> pages(URI source, String path, Credential credential, String idField, Function<JsonNode, T> record) {
         List<T> records = new ArrayList<>();
         Set<String> ids = new HashSet<>();
         String after = null;
         while (true) {
             String query = "?limit=" + PAGE + (after == null ? "" : "&after=" + URLEncoder.encode(after, StandardCharsets.UTF_8));
-            JsonNode page = get(source, path, query, token);
+            JsonNode page = get(source, path, query, credential);
             if (page.isEmpty()) {
                 return records;
             }
@@ -206,18 +207,17 @@ final class Sources implements AutoCloseable {
         }
     }
 
-    /** @param token null for the provider: it is somebody else's system, and the token is not for it */
-    private JsonNode get(URI source, String path, String query, String token) {
+    private JsonNode get(URI source, String path, String query, Credential credential) {
         String where = source + path;
         HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(where + query)).header("Accept", "application/json");
-        if (token != null) {
-            request.header("Authorization", "Bearer " + token);
+        if (credential.value() != null) {
+            request.header("Authorization", "Bearer " + credential.value());
         }
         HttpResponse<String> response = send(request.build(), where);
         if (response.statusCode() != 200) {
             throw new CannotRunException(where + " answered " + response.statusCode() + switch (response.statusCode()) {
-                case 401 -> ": the token is not valid, or has expired";
-                case 403 -> ": the token lacks the scope";
+                case 401 -> ": " + credential.setting() + " is not set, not valid, or has expired";
+                case 403 -> ": " + credential.setting() + " lacks the scope";
                 default -> "";
             });
         }

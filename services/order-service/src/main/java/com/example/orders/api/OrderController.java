@@ -7,6 +7,7 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -28,6 +29,8 @@ import java.util.UUID;
 @RequestMapping("/api/v1/orders")
 public class OrderController {
 
+    private static final String PRINTABLE = "[\\x20-\\x7E]*";
+
     private final OrderService orders;
 
     public OrderController(OrderService orders) {
@@ -41,7 +44,8 @@ public class OrderController {
      */
     @PostMapping
     public ResponseEntity<OrderResponse> place(Caller caller, @Valid @RequestBody CreateOrderRequest request,
-                                               @RequestHeader("Idempotency-Key") @NotBlank @Size(max = 128) String idempotencyKey) {
+                                               @RequestHeader("Idempotency-Key") @NotBlank @Size(max = 128)
+                                               @Pattern(regexp = PRINTABLE, message = "an idempotency key is printable ASCII text") String idempotencyKey) {
         OrderResponse order = orders.place(caller, request, idempotencyKey);
         return ResponseEntity.accepted().location(URI.create("/api/v1/orders/" + order.id())).body(order);
     }

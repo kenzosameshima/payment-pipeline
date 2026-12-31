@@ -213,7 +213,7 @@ class OrderOperatorApiTest {
     void aRefundNeedsANoteThatFits() {
         UUID orderId = confirmed();
 
-        for (String body : List.of("{}", "{\"note\":\"  \"}", "{\"note\":\"" + "n".repeat(501) + "\"}", "not json")) {
+        for (String body : List.of("{}", "{\"note\":\"  \"}", "{\"note\":\"" + "n".repeat(501) + "\"}", "{\"note\":\"a\\u0000b\"}", "not json")) {
             assertThat(post(olga, orderId, "refund", body).getStatusCode().value()).as(body).isEqualTo(400);
         }
         assertThat(repository.findById(orderId).orElseThrow().status()).isEqualTo(OrderStatus.CONFIRMED);
