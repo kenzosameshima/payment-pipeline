@@ -25,6 +25,9 @@ BEGIN
     -- Columns that are written once, when the row is made. The right to every other column is given one by one, because a right to
     -- the table covers all of them. PostgreSQL asks for the right to a column even if its value stays the same, so the payment
     -- service's entity marks these as not updatable: otherwise Hibernate would name them in every update.
+    -- Rollout: stop payment-service instances older than the Payment.java updatable=false change before running this migration;
+    -- older instances name merchant_reference, amount, currency and created_at on every update and fail with permission denied
+    -- (which is not treated as a database outage, so commands go to the DLT after 5 retries).
     FOR known IN
         SELECT c.oid::regclass AS name, string_agg(quote_ident(a.attname), ', ' ORDER BY a.attnum) AS changeable
         FROM (VALUES ('orders', ARRAY['id', 'owner', 'idempotency_key', 'request_fingerprint', 'amount', 'currency', 'created_at']),
