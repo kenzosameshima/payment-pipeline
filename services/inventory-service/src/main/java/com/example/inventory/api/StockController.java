@@ -29,8 +29,11 @@ import java.util.List;
 @RequestMapping("/api/v1/stock")
 public class StockController {
 
-    /** No control characters or slashes, and not a relative path. The order service, which prices SKUs, has the same rule. */
-    private static final String SKU = "(?!\\.{1,2}$)[^\\p{Cc}/\\\\]+";
+    /**
+     * No control characters, line breaks, characters that change the direction of text or slashes, and not a relative path. The
+     * order service, which prices SKUs, has the same rule.
+     */
+    private static final String SKU = "(?!\\.{1,2}$)[^\\p{Cc}\\p{Zl}\\p{Zp}\\u061C\\u200E\\u200F\\u202A-\\u202E\\u2066-\\u2069/\\\\]+";
 
     public record SetStockRequest(@NotNull @Min(0) @Max(100_000_000) Integer available) {
     }

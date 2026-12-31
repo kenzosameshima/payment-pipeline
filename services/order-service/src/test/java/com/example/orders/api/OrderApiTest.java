@@ -222,7 +222,8 @@ class OrderApiTest {
     /** Refused for what it is, before anybody looks for its price: the answer must not repeat it, nor the database choke on it. */
     @Test
     void refusesASkuThatIsNotAName() {
-        for (String sku : List.of("WIDGET\\u0000", "WIDGET\\n1", "WIDGET\\u007f", "WIDGET\\u0085", "../WIDGET-1", "WIDGET/1", "WIDGET\\\\1", ".", "..")) {
+        for (String sku : List.of("WIDGET\\u0000", "WIDGET\\n1", "WIDGET\\u007f", "WIDGET\\u0085", "WIDGET\\u2028",
+                "WIDGET\\u2029", "WIDGET\\u200f1", "WIDGET\\u202e1", "WIDGET\\u20661", "../WIDGET-1", "WIDGET/1", "WIDGET\\\\1", ".", "..")) {
             ResponseEntity<String> response = post(key(), ORDER.replace("WIDGET-1", sku));
 
             assertThat(response.getStatusCode().value()).as(sku).isEqualTo(400);

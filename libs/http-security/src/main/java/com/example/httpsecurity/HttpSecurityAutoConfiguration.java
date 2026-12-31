@@ -30,6 +30,7 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.regex.Pattern;
 
 /**
  * Makes a service's HTTP API an OAuth2 resource server that denies whatever nobody allowed.
@@ -48,6 +49,10 @@ import java.util.List;
 public class HttpSecurityAutoConfiguration {
 
     private static final String JWT = "spring.security.oauth2.resourceserver.jwt.";
+
+    /** Control characters, Unicode's own line breaks, and the invisible characters that change the direction of text. */
+    private static final Pattern MISLEADING =
+            Pattern.compile("[\\p{Cc}\\p{Zl}\\p{Zp}\\u061C\\u200E\\u200F\\u202A-\\u202E\\u2066-\\u2069]");
 
     private final HttpSecurityProperties properties;
 
@@ -88,10 +93,10 @@ public class HttpSecurityAutoConfiguration {
                 // Spring accepts a token that never expires; nobody could ever take such a token back.
                 new JwtClaimValidator<Instant>(JwtClaimNames.EXP, expiry -> expiry != null),
                 // Orders, payments and idempotency keys belong to the subject, so there has to be one that can be stored.
-                // It is also written to logs and histories, where a line break in it could pass for a line of its own.
+                // It is also written to logs and histories, where it must not look like something else.
                 new JwtClaimValidator<String>(JwtClaimNames.SUB,
                         subject -> StringUtils.hasText(subject) && subject.length() <= Caller.MAX_SUBJECT_LENGTH
-                                && subject.chars().noneMatch(Character::isISOControl)));
+                                && !MISLEADING.matcher(subject).find()));
     }
 
     @Bean

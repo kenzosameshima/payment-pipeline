@@ -76,8 +76,9 @@ the network. The library refuses to start with that combination.
 Signed with RS256 by the configured key, `iss` and `aud` as above, an `exp` in the future (60 seconds of clock skew are
 allowed), a `sub` of 1 to 255 characters, and the scopes in `scope` (a space-separated string) or `scp`.
 
-The `sub` must not be blank or contain a control character, such as a line break: it is written to logs and histories, where
-one could pass for a line of its own. A token with such a `sub` is refused with `401`.
+The `sub` must not be blank or contain a control character, a line break (also Unicode's own, U+2028 and U+2029) or an invisible
+character that changes the direction of text, such as U+202E: it is written to logs and histories, where it could pass for a line
+of its own or for somebody else. Names in any script are fine. A token with such a `sub` is refused with `401`.
 
 ## Refusals
 

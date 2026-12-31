@@ -150,7 +150,7 @@ class OrderPricingTest {
 
     @Test
     void refusesASkuThatIsNotAName() {
-        for (String bad : List.of("SKU\u0001", "SKU\u007f", "SKU\u0085")) {
+        for (String bad : List.of("SKU\u0001", "SKU\u007f", "SKU\u0085", "SKU\u2028", "SKU\u2029", "SKU\u200F1", "SKU\u202E1", "SKU\u20661")) {
             assertThat(merchant.exchange("/api/v1/prices/{sku}/USD", HttpMethod.PUT, json("{\"unitPrice\":\"1\"}", null), String.class, bad)
                     .getStatusCode().value()).as("setting").isEqualTo(400);
             assertThat(customer.getForEntity("/api/v1/prices/{sku}", String.class, bad).getStatusCode().value()).as("reading").isEqualTo(400);
