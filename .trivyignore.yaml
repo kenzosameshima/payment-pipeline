@@ -9,16 +9,28 @@ vulnerabilities:
       - pkg:maven/org.apache.kafka/kafka-clients
     expired_at: 2027-03-31
     statement: >-
-      Fixed in 4.2.2. The flaw is in how a Kafka broker parses requests. The services are only clients, the broker is Redpanda,
-      and the clients verify its certificate against a pinned CA.
+      Fixed in 4.2.2. Although the advisory describes broker request parsing, the generated protocol reader code also ships in
+      kafka-clients. The mitigation here is the verified SASL_SSL TLS connection against a pinned CA (configured in
+      docker-compose.yml and deployment environments, not in application.yml), so clients talk only to the trusted Redpanda broker.
 
   - id: CVE-2026-111115
     purls:
       - pkg:maven/org.apache.kafka/kafka-clients
     expired_at: 2027-03-31
     statement: >-
-      Fixed in 4.2.2. The flaw is in how a Kafka broker parses request headers. The services are only clients, the broker is
-      Redpanda, and the clients verify its certificate against a pinned CA.
+      Fixed in 4.2.2. Although the advisory describes broker header parsing, the generated protocol reader code also ships in
+      kafka-clients. The mitigation here is the verified SASL_SSL TLS connection against a pinned CA (configured in
+      docker-compose.yml and deployment environments, not in application.yml), so clients talk only to the trusted Redpanda broker.
+
+  - id: CVE-2026-59414
+    purls:
+      - pkg:maven/org.springframework.boot/spring-boot-autoconfigure
+      - pkg:maven/org.springframework.boot/spring-boot-actuator-autoconfigure
+    expired_at: 2027-03-31
+    statement: >-
+      Fixed in Spring Boot 4.0.10 and 4.1.3 (no 3.5.x fix listed; hidden by ignore-unfixed in the blocking step, tracked here for
+      the advisory unfixed scan). Affects EndpointRequest and PathRequest trailing-slash handling; neither class is used anywhere
+      in this repository, and http-security matches literal paths and ends with anyRequest().denyAll().
 
   - id: CVE-2026-47884
     purls:

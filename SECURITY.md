@@ -34,10 +34,10 @@ take it back.
 |------|---------|
 | HTTP APIs | Every service is an OAuth2 resource server that verifies a signed JWT: signature, issuer, audience, expiry and subject. A route that no `AccessRules` entry allows is denied ([ADR 0004](docs/adr/0004-http-authentication.md)) |
 | Money | The order service prices an order from its own price table; a client does not say what something costs |
-| Databases | Each service has its own database and a user that reads and writes rows but owns nothing. The journal, the prices, the operators' interventions and the status histories are protected by triggers that refuse changes ([ADR 0009](docs/adr/0009-least-privilege.md)) |
+| Databases | Each service has its own database and a user that reads and writes rows but owns nothing. The journal, the prices, the order items, the operators' interventions, the refund requests, the stock changes and the status histories are protected by triggers that refuse changes ([ADR 0009](docs/adr/0009-least-privilege.md)) |
 | Broker | `SASL_SSL` with a SCRAM-SHA-256 user per service, and ACLs that say which topics each may write and read ([`kafka/setup.sh`](kafka/setup.sh)) |
 | Containers | The services run as an unprivileged user, on images whose Alpine packages are upgraded at build time |
-| CI | Gitleaks scans the history for secrets, CodeQL analyses the Java code, and Trivy scans the dependencies, the Dockerfiles and the built images, on every pull request, on `main` and weekly ([`security.yml`](.github/workflows/security.yml)). Actions are pinned to commits |
+| CI | Gitleaks scans the history for secrets, CodeQL analyses the Java code, and Trivy scans the dependencies (blocking on fixable `HIGH`/`CRITICAL` and running an advisory pass for unfixed ones, with time-boxed exceptions in [`.trivyignore.yaml`](.trivyignore.yaml)), the Dockerfiles and the built images, on every pull request, on `main` and weekly ([`security.yml`](.github/workflows/security.yml)). Actions are pinned to commits |
 | Updates | Dependabot proposes minor and patch updates of actions, Maven dependencies and images. Major upgrades are done by hand |
 
 ## Development only
