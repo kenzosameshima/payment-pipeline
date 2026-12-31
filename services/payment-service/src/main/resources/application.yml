@@ -74,7 +74,7 @@ payments:
   # same idempotency key, until there is an answer.
   provider:
     base-url: http://localhost:8090
-    # Says to the provider who is asking (PAYMENTS_PROVIDER_API_KEY). Without one, none is sent.
+    # Says to the provider who is asking (PAYMENTS_PROVIDER_API_KEY). Required unless allow-unauthenticated is true.
     api-key: ""
     connect-timeout: 1s
     read-timeout: 4s

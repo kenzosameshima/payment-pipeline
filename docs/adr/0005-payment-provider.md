@@ -47,7 +47,9 @@ currency, which is little in yen and three times as much in Kuwaiti dinars. Now 
 It is an ordinary decline and not an error, so the saga hears of it and rejects the order with the reason, before any stock is held.
 
 **The provider is told who is asking.** Every call has an API key (`payments.provider.api-key`), and the simulator refuses whoever
-does not have it with a `401`; only its health is public. A `401` is one more "unknown": the key can be put right, and then the
+does not have it with a `401`; only its health is public. The payment service refuses to start without a key unless
+`payments.provider.allow-unauthenticated=true` is set (used only by module tests against an unauthenticated in-process simulator).
+A `401` is one more "unknown": the key can be put right, and then the
 operation is carried out. The client does not follow redirects, because it would take the key along. Reconciliation has the same
 key in a setting of its own, and never sends the provider the token it shows to the services.
 

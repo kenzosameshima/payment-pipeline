@@ -22,7 +22,7 @@ Flyway turned off.
 
 | Tables | The service may |
 |--------|-----------------|
-| Append-only: the journal, the prices, the operators' interventions, the refund requests | read and add |
+| Append-only: the journal, the prices, the order items, the operators' interventions, the refund requests, the stock changes | read and add |
 | `*_status_changes`, `flyway_schema_history` | only read. A trigger with its owner's rights writes the histories |
 | `orders`, `payments` | read, add, and change only the columns that change. Not what is settled when the row is made: its id, owner, amount, currency and time, an order's idempotency key and fingerprint, a payment's order and merchant reference |
 

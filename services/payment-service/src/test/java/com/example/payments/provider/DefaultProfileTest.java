@@ -45,6 +45,10 @@ class DefaultProfileTest {
             assertThat(settings.getProperty("spring.kafka.bootstrap-servers")).isNull();
             assertThat(settings.getProperty("spring.flyway.enabled")).isEqualTo("false");
             assertThat(settings.getProperty("spring.application.name")).as("the file was read").isEqualTo(service);
+            if (service.equals("payment-service")) {
+                assertThat(settings.getProperty("payments.provider.api-key")).isEmpty();
+                assertThat(settings.getProperty("payments.provider.allow-unauthenticated")).isNull();
+            }
         });
     }
 
@@ -57,6 +61,9 @@ class DefaultProfileTest {
             assertThat(settings.getProperty("spring.datasource.password")).isNotBlank();
             assertThat(settings.getProperty("spring.kafka.bootstrap-servers")).isEqualTo("localhost:19092");
             assertThat(settings.getProperty("spring.flyway.enabled")).isEqualTo("true");
+            if (service.equals("payment-service")) {
+                assertThat(settings.getProperty("payments.provider.api-key")).isNotBlank();
+            }
         }, "local");
     }
 

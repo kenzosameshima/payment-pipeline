@@ -46,15 +46,25 @@ class ProviderClientTest {
     @ValueSource(strings = {"", "another-key"})
     void beingTurnedAwayIsNotARefusal(String key) {
         try (ProviderSimulator provider = ProviderSimulator.start(0, KEY, false)) {
-            assertThatThrownBy(() -> client(properties(provider.url(), key)).send(authorization(), payment))
+            assertThatThrownBy(() -> client(properties(provider.url(), key, key.isBlank())).send(authorization(), payment))
                     .isInstanceOf(ProviderNoAnswerException.class).hasMessageContaining("401").hasMessageNotContaining("another-key");
         }
     }
 
     @Test
-    void sendsNoEmptyKey() throws Exception {
+    void refusesBlankKeyByDefault() {
+        assertThatThrownBy(() -> properties("http://localhost", ""))
+                .rootCause().isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("payments.provider.api-key");
+        assertThatThrownBy(() -> properties("http://localhost", "   "))
+                .rootCause().isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("payments.provider.api-key");
+    }
+
+    @Test
+    void sendsNoEmptyKeyWhenUnauthenticatedIsAllowed() throws Exception {
         try (Recorder provider = new Recorder(200, null)) {
-            client(properties(provider.url(), " ")).send(authorization(), payment);
+            client(properties(provider.url(), " ", true)).send(authorization(), payment);
 
             assertThat(provider.authorizations).containsExactly("null");
         }
@@ -95,7 +105,14 @@ class ProviderClientTest {
     }
 
     private static ProviderProperties properties(String url, String key) {
-        return new Binder(new MapConfigurationPropertySource(Map.of("payments.provider.base-url", url, "payments.provider.api-key", key)))
+        return properties(url, key, false);
+    }
+
+    private static ProviderProperties properties(String url, String key, boolean allowUnauthenticated) {
+        return new Binder(new MapConfigurationPropertySource(Map.of(
+                "payments.provider.base-url", url,
+                "payments.provider.api-key", key,
+                "payments.provider.allow-unauthenticated", String.valueOf(allowUnauthenticated))))
                 .bind("payments.provider", Bindable.of(ProviderProperties.class)).get();
     }
 
