@@ -8,6 +8,7 @@ import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.boot.web.client.RestTemplateBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.web.SecurityFilterChain;
 
 import java.util.Arrays;
 
@@ -65,6 +66,14 @@ class HttpSecurityStartupTest {
 
             assertThat(response.getStatusCode().value()).isEqualTo(500);
             assertThat(response.getBody()).doesNotContain("localhost").doesNotContain("Exception");
+        }
+    }
+
+    /** Left alone, Spring Boot would add rules for the actuator's routes, whose way of finding them has CVE-2026-59414. */
+    @Test
+    void isTheOnlyOneThatMakesRules() {
+        try (ConfigurableApplicationContext context = start()) {
+            assertThat(context.getBeanNamesForType(SecurityFilterChain.class)).containsExactly("httpApiSecurity");
         }
     }
 
