@@ -3,10 +3,8 @@ spring:
     # Also the name of the service in traces.
     name: inventory-service
   datasource:
-    # The inventory service owns its own database; see inventory-postgres in docker-compose.yml.
-    url: jdbc:postgresql://localhost:5434/inventory
-    username: inventory_user
-    password: inventory_pass
+    # Which database, and as whom, has no default: without them the service does not start. The profile "local" has those of a
+    # development machine (application-local.yml).
     driver-class-name: org.postgresql.Driver
   task:
     scheduling:
@@ -14,11 +12,10 @@ spring:
         # The default is one thread, so a relay waiting for the broker would hold up every other scheduled task.
         size: 4
   flyway:
-    enabled: true
+    # Migrations are a step of their own, made as the owner of the database (docs/adr/0009-least-privilege.md).
+    enabled: false
     locations: classpath:db/migration
   kafka:
-    # Host-side address of the Redpanda container started by docker compose.
-    bootstrap-servers: localhost:19092
     consumer:
       group-id: inventory-service
       # A new consumer group starts from the beginning of the topic: no command is skipped.
