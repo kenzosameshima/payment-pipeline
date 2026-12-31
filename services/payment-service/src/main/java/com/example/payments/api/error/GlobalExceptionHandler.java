@@ -3,6 +3,7 @@ package com.example.payments.api.error;
 import com.example.payments.service.exception.IdempotencyConflictException;
 import com.example.payments.service.exception.IdempotencyKeyReusedException;
 import com.example.payments.service.exception.IdempotencyRequestInProgressException;
+import com.example.payments.service.exception.InvalidIdempotencyKeyException;
 import com.example.payments.service.exception.InvalidPaymentStateException;
 import com.example.payments.service.exception.MissingIdempotencyKeyException;
 import com.example.payments.service.exception.PaymentBelongsToOrderException;
@@ -64,6 +65,15 @@ public class GlobalExceptionHandler {
         return build(HttpStatus.BAD_REQUEST,
                 "MISSING_IDEMPOTENCY_KEY",
                 "Idempotency-Key header is required",
+                request,
+                List.of(ex.getMessage()));
+    }
+
+    @ExceptionHandler(InvalidIdempotencyKeyException.class)
+    public ResponseEntity<ApiError> handleInvalidIdempotencyKey(InvalidIdempotencyKeyException ex, HttpServletRequest request) {
+        return build(HttpStatus.BAD_REQUEST,
+                "INVALID_IDEMPOTENCY_KEY",
+                "The Idempotency-Key cannot be used",
                 request,
                 List.of(ex.getMessage()));
     }

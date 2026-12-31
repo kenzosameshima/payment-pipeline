@@ -213,6 +213,23 @@ class OrderApiTest {
         assertThat(tooLong.getStatusCode().value()).isEqualTo(400);
     }
 
+    @Test
+    void refusesAnIdempotencyKeyThatIsNotPrintableText() {
+        assertThat(post("key\twith-a-tab", ORDER).getStatusCode().value()).isEqualTo(400);
+        assertThat(post("key with spaces " + UUID.randomUUID(), ORDER).getStatusCode().value()).as("spaces were always allowed").isEqualTo(202);
+    }
+
+    /** Refused for what it is, before anybody looks for its price: the answer must not repeat it, nor the database choke on it. */
+    @Test
+    void refusesASkuThatIsNotAName() {
+        for (String sku : List.of("WIDGET\\u0000", "WIDGET\\n1", "WIDGET\\u007f", "WIDGET\\u0085", "../WIDGET-1", "WIDGET/1", "WIDGET\\\\1", ".", "..")) {
+            ResponseEntity<String> response = post(key(), ORDER.replace("WIDGET-1", sku));
+
+            assertThat(response.getStatusCode().value()).as(sku).isEqualTo(400);
+            assertThat(response.getBody()).as(sku).doesNotContain("Not sold in");
+        }
+    }
+
     // ---- reading -------------------------------------------------------------------------------------------------
 
     @Test

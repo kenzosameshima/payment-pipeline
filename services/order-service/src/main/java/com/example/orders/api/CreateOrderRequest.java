@@ -27,7 +27,8 @@ public record CreateOrderRequest(
         @NotBlank @Pattern(regexp = "[A-Z]{3}", message = "currency must be a 3-letter ISO code") String currency) {
 
     public record ItemRequest(
-            @NotBlank @Size(max = 64, message = "a sku has at most 64 characters") String sku,
+            @NotBlank @Size(max = Sku.MAX_LENGTH, message = "a sku has at most 64 characters")
+            @Pattern(regexp = Sku.PATTERN, message = Sku.MESSAGE) String sku,
             @NotNull @Min(1) @Max(value = 1_000_000, message = "quantity must be at most 1000000") Integer quantity) {
     }
 }

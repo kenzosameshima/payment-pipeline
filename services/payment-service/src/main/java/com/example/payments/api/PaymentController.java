@@ -7,6 +7,7 @@ import com.example.payments.api.dto.RefundPaymentRequest;
 import com.example.payments.api.dto.SettlePaymentRequest;
 import com.example.payments.domain.PaymentStatus;
 import com.example.payments.service.PaymentService;
+import com.example.payments.service.exception.InvalidIdempotencyKeyException;
 import com.example.payments.service.exception.MissingIdempotencyKeyException;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
@@ -19,10 +20,15 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 @RestController
 @RequestMapping("/api/v1/payments")
 public class PaymentController {
+
+    /** What idempotency_records.idempotency_key holds. */
+    private static final int MAX_KEY_LENGTH = 128;
+    private static final Pattern PRINTABLE = Pattern.compile("[\\x20-\\x7E]+");
 
     private final PaymentService paymentService;
 
@@ -62,6 +68,9 @@ public class PaymentController {
     private String requireIdempotencyKey(String idempotencyKey) {
         if (idempotencyKey == null || idempotencyKey.isBlank()) {
             throw new MissingIdempotencyKeyException();
+        }
+        if (idempotencyKey.length() > MAX_KEY_LENGTH || !PRINTABLE.matcher(idempotencyKey).matches()) {
+            throw new InvalidIdempotencyKeyException(MAX_KEY_LENGTH);
         }
         return idempotencyKey;
     }

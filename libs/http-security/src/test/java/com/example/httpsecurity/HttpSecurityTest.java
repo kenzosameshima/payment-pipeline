@@ -68,6 +68,10 @@ class HttpSecurityTest {
                 Map.entry("without a subject", sign(valid().subject(null).build())),
                 Map.entry("with a blank subject", sign(valid().subject(" ").build())),
                 Map.entry("with a subject longer than the services store", sign(valid().subject("s".repeat(256)).build())),
+                Map.entry("with a line break in the subject", sign(valid().subject("alice\r\nERROR forged line").build())),
+                Map.entry("with a control character in the subject", sign(valid().subject("ali\u0000ce").build())),
+                Map.entry("with a delete character in the subject", sign(valid().subject("alice\u007f").build())),
+                Map.entry("with a C1 control character in the subject", sign(valid().subject("alice\u0085").build())),
                 Map.entry("not a token", "nonsense"));
 
         tokens.forEach((what, token) -> {
@@ -142,6 +146,44 @@ class HttpSecurityTest {
         assertThat(get(anonymous, "/actuator/prometheus").getStatusCode().value()).isEqualTo(401);
         assertThat(get(as(anonymous, "alice", "things:read"), "/actuator/prometheus").getStatusCode().value()).isEqualTo(403);
         assertThat(get(as(anonymous, "prometheus", "metrics:read"), "/actuator/prometheus").getBody()).contains("jvm_memory_used_bytes");
+    }
+
+    @Test
+    void healthIsPublicOnlyForReading() {
+        TestRestTemplate alice = as(anonymous, "alice", "things:read", "things:write", "things:operate", "metrics:read");
+
+        for (String path : List.of("/actuator/health", "/actuator/health/readiness")) {
+            for (HttpMethod method : List.of(HttpMethod.GET, HttpMethod.HEAD)) {
+                assertThat(anonymous.exchange(path, method, null, String.class).getStatusCode().value())
+                        .as("%s %s without a token", method, path).isEqualTo(200);
+            }
+            for (HttpMethod method : List.of(HttpMethod.POST, HttpMethod.PUT, HttpMethod.DELETE)) {
+                assertThat(anonymous.exchange(path, method, null, String.class).getStatusCode().value())
+                        .as("%s %s without a token", method, path).isEqualTo(401);
+                assertThat(alice.exchange(path, method, null, String.class).getStatusCode().value())
+                        .as("%s %s with every scope there is", method, path).isEqualTo(403);
+            }
+        }
+    }
+
+    // ---- headers -------------------------------------------------------------------------------------------------
+
+    @Test
+    void everyResponseTellsABrowserToDoNothingWithIt() {
+        for (ResponseEntity<String> response : List.of(
+                get(as(anonymous, "alice", "things:read"), "/api/things"),
+                get(as(anonymous, "alice", "things:read"), "/api/missing"),
+                get(anonymous, "/api/things"),
+                get(anonymous, "/actuator/health"))) {
+            HttpHeaders headers = response.getHeaders();
+            String status = response.getStatusCode().toString();
+
+            assertThat(headers.getFirst("Referrer-Policy")).as(status).isEqualTo("no-referrer");
+            assertThat(headers.getFirst("Content-Security-Policy")).as(status).isEqualTo("default-src 'none'; frame-ancestors 'none'");
+            assertThat(headers.getFirst("X-Content-Type-Options")).as(status).isEqualTo("nosniff");
+            assertThat(headers.getFirst("X-Frame-Options")).as(status).isEqualTo("DENY");
+            assertThat(headers.getFirst(HttpHeaders.CACHE_CONTROL)).as(status).contains("no-store");
+        }
     }
 
     // ---- errors --------------------------------------------------------------------------------------------------

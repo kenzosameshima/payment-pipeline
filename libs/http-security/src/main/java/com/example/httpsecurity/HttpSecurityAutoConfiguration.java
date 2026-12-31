@@ -22,6 +22,7 @@ import org.springframework.security.oauth2.jwt.JwtClaimNames;
 import org.springframework.security.oauth2.jwt.JwtClaimValidator;
 import org.springframework.security.oauth2.jwt.JwtIssuerValidator;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.header.writers.ReferrerPolicyHeaderWriter.ReferrerPolicy;
 import org.springframework.util.StringUtils;
 import org.springframework.web.method.support.HandlerMethodArgumentResolver;
 import org.springframework.web.servlet.HandlerExceptionResolver;
@@ -87,8 +88,10 @@ public class HttpSecurityAutoConfiguration {
                 // Spring accepts a token that never expires; nobody could ever take such a token back.
                 new JwtClaimValidator<Instant>(JwtClaimNames.EXP, expiry -> expiry != null),
                 // Orders, payments and idempotency keys belong to the subject, so there has to be one that can be stored.
+                // It is also written to logs and histories, where a line break in it could pass for a line of its own.
                 new JwtClaimValidator<String>(JwtClaimNames.SUB,
-                        subject -> StringUtils.hasText(subject) && subject.length() <= Caller.MAX_SUBJECT_LENGTH));
+                        subject -> StringUtils.hasText(subject) && subject.length() <= Caller.MAX_SUBJECT_LENGTH
+                                && subject.chars().noneMatch(Character::isISOControl)));
     }
 
     @Bean
@@ -103,6 +106,11 @@ public class HttpSecurityAutoConfiguration {
                 .httpBasic(AbstractHttpConfigurer::disable)
                 .logout(AbstractHttpConfigurer::disable)
                 .requestCache(AbstractHttpConfigurer::disable)
+                // Added to Spring Security's own: nosniff, no framing, no caching. These are answers to programs, so a browser
+                // that is made to open one has nothing to load, run or tell another site.
+                .headers(headers -> headers
+                        .referrerPolicy(referrer -> referrer.policy(ReferrerPolicy.NO_REFERRER))
+                        .contentSecurityPolicy(content -> content.policyDirectives("default-src 'none'; frame-ancestors 'none'")))
                 .oauth2ResourceServer(server -> server
                         .jwt(Customizer.withDefaults())
                         .authenticationEntryPoint(refusals)
@@ -114,7 +122,9 @@ public class HttpSecurityAutoConfiguration {
                     // The container's own dispatch to the error page, after a request that was already let through or
                     // refused. A client cannot cause one directly: asking for /error is an ordinary request.
                     requests.dispatcherTypeMatchers(DispatcherType.ERROR).permitAll();
-                    requests.requestMatchers("/actuator/health/**").permitAll();
+                    // Load balancers and uptime checks may ask with HEAD, which a rule for GET does not cover.
+                    requests.requestMatchers(HttpMethod.GET, "/actuator/health", "/actuator/health/**").permitAll();
+                    requests.requestMatchers(HttpMethod.HEAD, "/actuator/health", "/actuator/health/**").permitAll();
                     requests.requestMatchers(HttpMethod.GET, "/actuator/prometheus").hasAuthority(TokenCaller.SCOPE + "metrics:read");
                     accessRules.stream().flatMap(rules -> rules.rules().stream()).forEach(rule ->
                             requests.requestMatchers(rule.method(), rule.path())

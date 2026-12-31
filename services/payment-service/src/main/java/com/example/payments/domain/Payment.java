@@ -16,27 +16,29 @@ import java.util.UUID;
 @Table(name = "payments")
 public class Payment {
 
+    // What is not updatable here the service's database user has no right to update (see database/afterMigrate.sql).
+
     @Id
     private UUID id;
 
-    @Column(name = "merchant_reference", nullable = false, length = 128)
+    @Column(name = "merchant_reference", nullable = false, length = 128, updatable = false)
     private String merchantReference;
 
     /** The order this payment was made for; null for one made over HTTP, when callers could still do that. */
     @Column(name = "order_id", unique = true, updatable = false)
     private UUID orderId;
 
-    @Column(nullable = false, precision = 19, scale = 4)
+    @Column(nullable = false, precision = 19, scale = 4, updatable = false)
     private BigDecimal amount;
 
-    @Column(nullable = false, length = 3)
+    @Column(nullable = false, length = 3, updatable = false)
     private String currency;
 
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 32)
     private PaymentStatus status;
 
-    @Column(name = "created_at", nullable = false)
+    @Column(name = "created_at", nullable = false, updatable = false)
     private OffsetDateTime createdAt;
 
     @Column(name = "updated_at", nullable = false)

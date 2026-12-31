@@ -41,12 +41,12 @@ public class PriceController {
 
     /** The price in every currency the SKU is sold in; none if it is not sold. */
     @GetMapping("/{sku}")
-    public List<Price> get(@PathVariable @Size(min = 1, max = 64) String sku) {
+    public List<Price> get(@PathVariable @Size(min = 1, max = Sku.MAX_LENGTH) @Pattern(regexp = Sku.PATTERN, message = Sku.MESSAGE) String sku) {
         return prices.current(sku);
     }
 
     @PutMapping("/{sku}/{currency}")
-    public Price set(Caller caller, @PathVariable @Size(min = 1, max = 64) String sku,
+    public Price set(Caller caller, @PathVariable @Size(min = 1, max = Sku.MAX_LENGTH) @Pattern(regexp = Sku.PATTERN, message = Sku.MESSAGE) String sku,
                      @PathVariable @Pattern(regexp = "[A-Z]{3}", message = "currency must be a 3-letter ISO code") String currency,
                      @Valid @RequestBody SetPriceRequest request) {
         if (!CurrencyDecimals.allow(request.unitPrice(), currency)) {
