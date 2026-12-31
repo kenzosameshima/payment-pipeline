@@ -1,0 +1,10 @@
+# Added to the service's own application.yml, for the tests of this module: they start with an empty database and an
+# unauthenticated in-process provider simulator. In config/, because a file of the same name directly in the test resources
+# would take the place of the service's own.
+spring:
+  flyway:
+    enabled: true
+
+payments:
+  provider:
+    allow-unauthenticated: true

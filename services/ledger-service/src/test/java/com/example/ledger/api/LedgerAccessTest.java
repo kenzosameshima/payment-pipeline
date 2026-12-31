@@ -51,7 +51,9 @@ class LedgerAccessTest {
     void aRefusalLooksLikeTheServicesOtherErrors() {
         ResponseEntity<String> response = anonymous.getForEntity("/api/v1/ledger/balances", String.class);
 
-        assertThat(response.getBody()).contains("\"status\":401", "\"error\":\"Unauthorized\"", "\"path\":\"/api/v1/ledger/balances\"");
+        assertThat(response.getBody()).contains("\"status\":401", "\"title\":\"Unauthorized\"", "\"instance\":\"/api/v1/ledger/balances\"");
+        assertThat(as(anonymous, "alice", "orders:read").getForEntity("/api/v1/ledger/balances", String.class).getBody())
+                .contains("\"status\":403", "\"title\":\"Forbidden\"", "\"instance\":\"/api/v1/ledger/balances\"");
     }
 
     /** Everything else it needs is there, so the key is what stops it. */

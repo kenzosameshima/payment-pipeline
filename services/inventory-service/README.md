@@ -77,6 +77,7 @@ Reservations are made by commands, not over HTTP. The HTTP API is for looking at
 | `GET /api/v1/stock` | `stock:read` or `stock:operate` | All stock levels |
 | `GET /api/v1/stock/{sku}` | `stock:read` or `stock:operate` | One level, or 404 |
 | `PUT /api/v1/stock/{sku}` with `{"available": 50}` | `stock:operate` | Sets the **free** quantity (creating the SKU if needed). Stock reserved for orders is left alone. 400 for a negative or missing quantity |
+| `GET /api/v1/stock/{sku}/history` | `stock:operate` | Who set the free quantity, from what to what and when, oldest first, or 404 for a SKU that is not stocked |
 
 Every request needs a token: `401` without one, `403` without the scope or for a route that has no rule. Tokens and their
 configuration are described in the [http-security library](../../libs/http-security/README.md); the reasons are in
@@ -87,7 +88,20 @@ TOKEN=$(scripts/dev-token.sh olga stock:operate)      # from the repository root
 curl -X PUT localhost:8082/api/v1/stock/WIDGET-1 -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' -d '{"available": 50}'
 # {"sku":"WIDGET-1","available":50,"reserved":0}
+curl localhost:8082/api/v1/stock/WIDGET-1/history -H "Authorization: Bearer $TOKEN"
+# [{"availableBefore":null,"availableAfter":50,"changedBy":"olga","changedAt":"2026-10-04T14:09:57.430897Z"}]
 ```
+
+### Who set the stock
+
+Every `PUT` adds a row to `stock_changes`, in the transaction that sets the quantity: if the row cannot be written, the
+stock is not set. `changedBy` is the subject of the token, and `availableBefore` is null if the change created the SKU.
+
+- **Rows are only ever added.** A trigger refuses `UPDATE`, `DELETE` and `TRUNCATE`, and the service's database user has no
+  right to them either. The owner of the database could still remove the trigger.
+- **Only restocking is in it.** Orders move the free quantity too; what they hold is in `reservations`. So one change's
+  `availableBefore` need not be the `availableAfter` of the one before it.
+- It starts with migration `V4`: stock set before that has no history.
 
 ## Operating it
 
@@ -112,6 +126,7 @@ docker compose up --build inventory-service     # also starts its database and R
 | `InventoryCommandHandlerTest` | Real PostgreSQL: reservation, all-or-nothing refusal, unknown SKU, redelivery, 20 concurrent deliveries, claim released after a failure, release and its tombstone, **30 orders competing for 10 units reserve exactly 10**, 40 orders in opposite item orders do not deadlock, and the schema refusing a negative level |
 | `InventoryCommandConsumerTest` | Real PostgreSQL and Redpanda: commands in, events out; a redelivered command produces no more events; malformed and unknown commands are dead-lettered while later ones still run |
 | `StockControllerTest` | Setting, reading and listing stock; restocking keeps what is reserved; validation; who may read and set stock, a route without a rule, no start without a key |
+| `StockHistoryTest` | Every change is kept with who made it, also when several are made at once; what is written cannot be changed or removed; stock is not set if that cannot be recorded; only operators read it |
 
 Removing the row lock makes exactly the two contention tests fail (one on the database's own `CHECK`, one on a real
 deadlock), which is how those tests were shown to be able to fail.

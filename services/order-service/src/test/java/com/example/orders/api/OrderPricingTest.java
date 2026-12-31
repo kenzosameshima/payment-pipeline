@@ -148,6 +148,15 @@ class OrderPricingTest {
         assertThat(put(merchant, sku, "usd", "1").getStatusCode().value()).as("not a code").isEqualTo(400);
     }
 
+    @Test
+    void refusesASkuThatIsNotAName() {
+        for (String bad : List.of("SKU\u0001", "SKU\u007f", "SKU\u0085")) {
+            assertThat(merchant.exchange("/api/v1/prices/{sku}/USD", HttpMethod.PUT, json("{\"unitPrice\":\"1\"}", null), String.class, bad)
+                    .getStatusCode().value()).as("setting").isEqualTo(400);
+            assertThat(customer.getForEntity("/api/v1/prices/{sku}", String.class, bad).getStatusCode().value()).as("reading").isEqualTo(400);
+        }
+    }
+
     // ---- helpers -----------------------------------------------------------------------------------------------
 
     private void price(String sku, String currency, String unitPrice) {

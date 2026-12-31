@@ -24,21 +24,36 @@ services:
       context: observability
       dockerfile_inline: |
         FROM alpine:3.25
-        RUN apk add --no-cache bash openssl
+        RUN apk add --no-cache bash openssl su-exec
+        RUN addgroup -S -g 10001 app && adduser -S -u 10001 -G app app
     init: true
+    # Runs as "app". On Linux only its owner can read the private key, whose number on this machine is not known here, so root
+    # hands over a copy, in memory, and then becomes app for good. These are the rights that takes, and app has none of them.
+    # KILL is for the init process, which stays root and has to pass a "docker stop" on to app.
+    # A new key pair is picked up when this is started again, like in the services.
+    cap_drop: ["ALL"]
+    cap_add: ["DAC_READ_SEARCH", "CHOWN", "SETUID", "SETGID", "KILL"]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs: ["/app/.dev-keys:uid=10001,gid=10001,mode=0700"]
     command:
       - bash
       - -euc
       - |
-        while true; do
-          DEV_TOKEN_TTL=3600 /app/scripts/dev-token.sh prometheus metrics:read > /tokens/new
-          chmod 644 /tokens/new
-          mv /tokens/new /tokens/metrics
-          sleep 600
+        chown -R app:app /tokens
+        for key in private.pem public.pem; do
+          su-exec app bash -euc "umask 077; cat > /app/.dev-keys/$$key" < "/run/dev-keys/$$key"
         done
+        exec su-exec app bash -euc '
+          while true; do
+            DEV_TOKEN_TTL=3600 /app/scripts/dev-token.sh prometheus metrics:read > /tokens/new
+            chmod 644 /tokens/new
+            mv -f /tokens/new /tokens/metrics
+            sleep 600
+          done'
     volumes:
       - ./scripts/dev-token.sh:/app/scripts/dev-token.sh:ro
-      - ./.dev-keys:/app/.dev-keys:ro
+      - ./.dev-keys:/run/dev-keys:ro
       - metrics_token:/tokens
     healthcheck:
       test: ["CMD-SHELL", "test -s /tokens/metrics"]

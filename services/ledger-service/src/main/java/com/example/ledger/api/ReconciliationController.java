@@ -37,7 +37,7 @@ public class ReconciliationController {
     @GetMapping("/entries")
     public List<EntryView> entries(@RequestParam(required = false) UUID after, @RequestParam(defaultValue = "" + MAX_PAGE) int limit) {
         if (limit < 1 || limit > MAX_PAGE) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "limit must be from 1 to " + MAX_PAGE);
         }
         return repository.entriesAfter(after, limit).stream().map(ReconciliationController::view).toList();
     }

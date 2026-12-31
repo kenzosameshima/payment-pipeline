@@ -12,7 +12,9 @@ import java.math.BigDecimal;
 import java.net.InetSocketAddress;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.ArrayDeque;
+import java.util.Collections;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -22,6 +24,7 @@ import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.regex.Pattern;
 
 /**
  * A payment provider that is not one: it keeps payments in memory and moves no money. It has the parts of a real
@@ -36,15 +39,26 @@ import java.util.concurrent.Executors;
  * GET  /v1/payments/{id}   what the provider holds, and how many times it did each thing
  * GET  /v1/payments?after=&limit=   the same for all payments, in pages ordered by id
  * POST /simulator/faults   {"fault": "LOSE_RESPONSE", "count": 1}   for the next requests to /v1
- * GET  /health
+ * GET  /health             the only one that needs no key
  * </pre>
  *
+ * With an API key, every other request has to bring it as <code>Authorization: Bearer</code>.
  * State is lost on restart, idempotency keys included.
  */
 public final class ProviderSimulator implements AutoCloseable {
 
     private static final BigDecimal REFUSED_AMOUNT = new BigDecimal("402");
     private static final int MAX_PAGE = 500;
+    private static final int MAX_BODY_BYTES = 64 * 1024;
+    private static final int MAX_FAULTS_AT_ONCE = 1000;
+    private static final int MAX_PENDING_FAULTS = 10_000;
+    private static final int MAX_ID_LENGTH = 128;
+
+    private static final String BEARER = "Bearer ";
+    private static final Pattern API_KEY = Pattern.compile("[A-Za-z0-9._~+/=-]+");
+    /** Plain digits only. An exponent makes a few characters stand for a number with millions of digits. */
+    private static final Pattern AMOUNT = Pattern.compile("[0-9]{1,15}(\\.[0-9]{1,4})?");
+    private static final Pattern CURRENCY = Pattern.compile("[A-Z]{3}");
 
     private static final class Held {
         String status = "NONE";
@@ -64,6 +78,9 @@ public final class ProviderSimulator implements AutoCloseable {
 
     private final ObjectMapper json = new ObjectMapper();
     private final HttpServer server;
+    /** Null if everybody may ask. */
+    private final byte[] apiKey;
+    private final boolean faultsEnabled;
     private final ExecutorService threads = Executors.newVirtualThreadPerTaskExecutor();
 
     // All guarded by this.
@@ -71,14 +88,32 @@ public final class ProviderSimulator implements AutoCloseable {
     private final Map<String, Remembered> answers = new HashMap<>();
     private final Deque<Fault> faults = new ArrayDeque<>();
 
-    private ProviderSimulator(HttpServer server) {
+    private ProviderSimulator(HttpServer server, String apiKey, boolean faultsEnabled) {
         this.server = server;
+        this.apiKey = apiKey == null ? null : apiKey.getBytes(StandardCharsets.UTF_8);
+        this.faultsEnabled = faultsEnabled;
     }
 
-    /** @param port 0 for any free port */
+    /**
+     * For a test that has the simulator to itself: it asks for no key, and faults can be added.
+     *
+     * @param port 0 for any free port
+     */
     public static ProviderSimulator start(int port) {
+        return start(port, null, true);
+    }
+
+    /**
+     * @param port          0 for any free port
+     * @param apiKey        what every request but the one for its health has to bring; null to ask for none
+     * @param faultsEnabled whether faults can be added over HTTP
+     */
+    public static ProviderSimulator start(int port, String apiKey, boolean faultsEnabled) {
+        if (apiKey != null && !API_KEY.matcher(apiKey).matches()) {
+            throw new IllegalArgumentException("The API key is empty, or has characters that a bearer token cannot have");
+        }
         try {
-            ProviderSimulator simulator = new ProviderSimulator(HttpServer.create(new InetSocketAddress(port), 0));
+            ProviderSimulator simulator = new ProviderSimulator(HttpServer.create(new InetSocketAddress(port), 0), apiKey, faultsEnabled);
             simulator.server.setExecutor(simulator.threads);
             simulator.server.createContext("/", simulator::handle);
             simulator.server.start();
@@ -126,6 +161,13 @@ public final class ProviderSimulator implements AutoCloseable {
         if (route.equals("GET /health")) {
             return new Answer(200, Map.of("status", "UP"));
         }
+        if (!isAllowed(exchange.getRequestHeaders().getFirst("Authorization"))) {
+            exchange.getResponseHeaders().set("WWW-Authenticate", "Bearer");
+            return error(401, "The API key is missing or wrong");
+        }
+        if (route.equals("POST /simulator/faults") && !faultsEnabled) {
+            return error(404, "Faults are turned off");
+        }
         if (route.startsWith("GET /v1/payments/")) {
             return payment(route.substring("GET /v1/payments/".length()));
         }
@@ -133,7 +175,11 @@ public final class ProviderSimulator implements AutoCloseable {
             Map<String, String> query = query(exchange.getRequestURI().getRawQuery());
             return page(query.getOrDefault("after", ""), Integer.parseInt(query.getOrDefault("limit", String.valueOf(MAX_PAGE))));
         }
-        JsonNode request = json.readTree(exchange.getRequestBody());
+        byte[] body = exchange.getRequestBody().readNBytes(MAX_BODY_BYTES + 1);
+        if (body.length > MAX_BODY_BYTES) {
+            return error(413, "The request is larger than " + MAX_BODY_BYTES + " bytes");
+        }
+        JsonNode request = json.readTree(body);
         return switch (route) {
             case "POST /simulator/faults" -> addFaults(request);
             case "POST /v1/authorizations", "POST /v1/captures", "POST /v1/voids", "POST /v1/refunds" ->
@@ -142,17 +188,36 @@ public final class ProviderSimulator implements AutoCloseable {
         };
     }
 
+    /** Compares in constant time, so that how long a refusal takes says nothing about the key. */
+    private boolean isAllowed(String authorization) {
+        if (apiKey == null) {
+            return true;
+        }
+        return authorization != null && authorization.regionMatches(true, 0, BEARER, 0, BEARER.length())
+                && MessageDigest.isEqual(apiKey, authorization.substring(BEARER.length()).getBytes(StandardCharsets.UTF_8));
+    }
+
     private synchronized Answer addFaults(JsonNode request) {
         Fault fault = Fault.valueOf(request.path("fault").asText());
-        for (int i = 0; i < request.path("count").asInt(1); i++) {
-            faults.add(fault);
+        JsonNode count = request.path("count");
+        int added = count.isMissingNode() ? 1 : count.isIntegralNumber() && count.canConvertToInt() ? count.intValue() : 0;
+        if (added < 1 || added > MAX_FAULTS_AT_ONCE) {
+            return error(400, "count must be between 1 and " + MAX_FAULTS_AT_ONCE);
         }
+        if (faults.size() + added > MAX_PENDING_FAULTS) {
+            return error(400, "There can be at most " + MAX_PENDING_FAULTS + " pending faults");
+        }
+        faults.addAll(Collections.nCopies(added, fault));
         return new Answer(200, Map.of("pending", faults.size()));
     }
 
     private synchronized Answer operate(String route, JsonNode request, String key) {
-        if (key == null || key.isBlank()) {
-            return error(400, "Idempotency-Key is required");
+        if (!isId(key)) {
+            return error(400, "Idempotency-Key is required, with at most " + MAX_ID_LENGTH + " characters and no control characters");
+        }
+        String invalid = whatIsWrong(route, request);
+        if (invalid != null) {
+            return error(400, invalid);
         }
         Fault fault = faults.poll();
         if (fault == Fault.UNAVAILABLE) {
@@ -170,12 +235,27 @@ public final class ProviderSimulator implements AutoCloseable {
         return fault == Fault.LOSE_RESPONSE ? null : answer;
     }
 
-    private Answer perform(String route, JsonNode request) {
-        String paymentId = request.path("paymentId").asText();
-        if (paymentId.isBlank()) {
-            return error(400, "paymentId is required");
+    /** Null if nothing is. Checked before anything is done, so an invalid request leaves nothing behind and uses up no fault. */
+    private static String whatIsWrong(String route, JsonNode request) {
+        if (!isId(request.path("paymentId").asText())) {
+            return "paymentId is required, with at most " + MAX_ID_LENGTH + " characters and no control characters";
         }
-        Held held = payments.computeIfAbsent(paymentId, id -> new Held());
+        if (!route.equals("POST /v1/authorizations")) {
+            return null;
+        }
+        String amount = request.path("amount").asText();
+        if (!AMOUNT.matcher(amount).matches() || new BigDecimal(amount).signum() == 0) {
+            return "amount must be more than 0, with at most 15 digits before the point and 4 after it";
+        }
+        return CURRENCY.matcher(request.path("currency").asText()).matches() ? null : "currency must be three capital letters";
+    }
+
+    private static boolean isId(String text) {
+        return text != null && !text.isBlank() && text.length() <= MAX_ID_LENGTH && text.chars().noneMatch(Character::isISOControl);
+    }
+
+    private Answer perform(String route, JsonNode request) {
+        Held held = payments.computeIfAbsent(request.path("paymentId").asText(), id -> new Held());
         return switch (route) {
             case "POST /v1/authorizations" -> authorize(held, request);
             case "POST /v1/captures" -> capture(held);

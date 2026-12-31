@@ -33,6 +33,8 @@ make_keys() {
     fi
     command -v openssl > /dev/null || fail "openssl is needed to make the key pair"
     mkdir -p "$keys"
+    # For its owner only. The stack mounts what it needs from here by itself, so nobody else has to get in.
+    chmod 700 "$keys"
     if [[ -d "$keys/public.pem" ]]; then
         # Docker Desktop makes an empty directory here when the stack is started before there is a key.
         rmdir "$keys/public.pem"

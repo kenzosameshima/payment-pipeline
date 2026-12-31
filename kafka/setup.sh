@@ -7,6 +7,10 @@
 # ORDER_SERVICE_PASSWORD, PAYMENT_SERVICE_PASSWORD, INVENTORY_SERVICE_PASSWORD, LEDGER_SERVICE_PASSWORD, OPERATOR_PASSWORD.
 set -euo pipefail
 
+# Before anything is made. An empty password would be a user whom anybody can be.
+: "${ORDER_SERVICE_PASSWORD:?is not set}" "${PAYMENT_SERVICE_PASSWORD:?is not set}" "${INVENTORY_SERVICE_PASSWORD:?is not set}"
+: "${LEDGER_SERVICE_PASSWORD:?is not set}" "${OPERATOR_PASSWORD:?is not set}"
+
 topics=(payment.commands payment.events inventory.commands inventory.events)
 existing="$(rpk topic list | awk 'NR > 1 { print $1 }')"
 create() {

@@ -2,6 +2,7 @@ package com.example.inventory.stock;
 
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.OffsetDateTime;
 import java.util.Collection;
@@ -59,19 +60,60 @@ public class InventoryRepository {
                 .update();
     }
 
-    /** Sets the free quantity of a SKU, creating it if needed. Reserved stock is untouched. */
-    public StockLevel setAvailable(String sku, int available, OffsetDateTime now) {
-        return jdbc.sql("""
-                        INSERT INTO stock (sku, available, reserved, updated_at)
-                        VALUES (:sku, :available, 0, :now)
-                        ON CONFLICT (sku) DO UPDATE SET available = EXCLUDED.available, updated_at = EXCLUDED.updated_at
-                        RETURNING sku, available, reserved
+    /**
+     * Sets the free quantity of a SKU, creating it if needed, and records who did. Reserved stock is untouched.
+     *
+     * The quantity it had is read under the row's lock, which is held until the change is committed, so changes made at
+     * the same time are recorded as the chain they are. A SKU that somebody else is just creating is waited for by the insert,
+     * and then found: rows are never deleted.
+     */
+    @Transactional
+    public StockLevel setAvailable(String sku, int available, String changedBy, OffsetDateTime now) {
+        boolean created = jdbc.sql("""
+                        INSERT INTO stock (sku, available, reserved, updated_at) VALUES (:sku, :available, 0, :now)
+                        ON CONFLICT (sku) DO NOTHING
                         """)
                 .param("sku", sku)
                 .param("available", available)
                 .param("now", now)
-                .query(StockLevel.class)
-                .single();
+                .update() == 1;
+        if (created) {
+            recordChange(sku, null, available, changedBy, now);
+            return new StockLevel(sku, available, 0);
+        }
+
+        StockLevel before = lockStock(List.of(sku)).getFirst();
+        jdbc.sql("UPDATE stock SET available = :available, updated_at = :now WHERE sku = :sku")
+                .param("available", available)
+                .param("now", now)
+                .param("sku", sku)
+                .update();
+        recordChange(sku, before.available(), available, changedBy, now);
+        return new StockLevel(sku, available, before.reserved());
+    }
+
+    private void recordChange(String sku, Integer before, int after, String changedBy, OffsetDateTime now) {
+        jdbc.sql("""
+                        INSERT INTO stock_changes (sku, available_before, available_after, changed_by, changed_at)
+                        VALUES (:sku, :before, :after, :changedBy, :now)
+                        """)
+                .param("sku", sku)
+                .param("before", before)
+                .param("after", after)
+                .param("changedBy", changedBy)
+                .param("now", now)
+                .update();
+    }
+
+    /** Every time somebody set the free quantity of the SKU, oldest first. */
+    public List<StockChange> changes(String sku) {
+        return jdbc.sql("""
+                        SELECT available_before, available_after, changed_by, changed_at
+                        FROM stock_changes WHERE sku = :sku ORDER BY id
+                        """)
+                .param("sku", sku)
+                .query(StockChange.class)
+                .list();
     }
 
     public Optional<StockLevel> findStock(String sku) {
