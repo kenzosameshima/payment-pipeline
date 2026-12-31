@@ -441,7 +441,7 @@ run reads everything into memory, which suits this pipeline and not a large one.
 | Ownership | An order and an idempotency key belong to the token's subject. Somebody else's order answers `404`, like one that does not exist |
 | Money | The amount comes from the server's prices. No route makes a payment; only the saga's command does, and each currency has its limit |
 | Database | A service's user reads, adds and changes rows and owns nothing. It cannot change a table or turn off a trigger. It can `DELETE` only from `outbox_events` and `processed_events`, whose expired rows it purges. On `orders` and `payments` it has `UPDATE` only on the columns that change, so not on the owner, the amount, the currency or which order a payment is for |
-| Evidence | The journal, prices, interventions and refund requests can only be added to. The status histories of orders and payments are written by a trigger, and the service can only read them |
+| Evidence | The journal, prices, order items, interventions, refund requests and stock changes can only be added to. The status histories of orders and payments are written by a trigger, and the service can only read them |
 | Broker | TLS, a SCRAM login per service, and ACLs: only the order service can command, and only the payment service can say that money moved |
 
 **What it costs.** A token cannot be revoked before it expires. An unknown path answers `403` and not `404`, and a new endpoint does not
