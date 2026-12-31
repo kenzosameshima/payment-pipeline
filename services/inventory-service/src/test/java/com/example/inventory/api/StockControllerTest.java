@@ -91,7 +91,7 @@ class StockControllerTest {
 
     @Test
     void answersBadRequestForASkuThatIsNotAName() {
-        for (String bad : List.of("SKU\u0001", "SKU\u007f", "SKU\u0085")) {
+        for (String bad : List.of("SKU\u0001", "SKU\u007f", "SKU\u0085", "SKU\u2028", "SKU\u2029", "SKU\u200F1", "SKU\u202E1", "SKU\u20661")) {
             ResponseEntity<String> read = http.getForEntity("/api/v1/stock/{sku}", String.class, bad);
             ResponseEntity<String> write = http.exchange("/api/v1/stock/{sku}", HttpMethod.PUT, new HttpEntity<>(Map.of("available", 1)), String.class, bad);
 

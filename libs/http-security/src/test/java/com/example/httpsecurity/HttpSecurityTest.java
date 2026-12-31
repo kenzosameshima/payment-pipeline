@@ -18,6 +18,7 @@ import org.springframework.http.ResponseEntity;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -74,6 +75,30 @@ class HttpSecurityTest {
                 Map.entry("with a C1 control character in the subject", sign(valid().subject("alice\u0085").build())),
                 Map.entry("not a token", "nonsense"));
 
+        assertRefused(tokens);
+    }
+
+    /** Not control characters, but they too can make a line of a log or a history look like something else. */
+    @Test
+    void refusesASubjectThatBreaksOrReordersTheTextAroundIt() {
+        Map<String, String> tokens = new HashMap<>();
+        for (char character : "\u2028\u2029\u061C\u200E\u200F\u202A\u202B\u202C\u202D\u202E\u2066\u2067\u2068\u2069".toCharArray()) {
+            tokens.put("with U+%04X in the subject".formatted((int) character), sign(valid().subject("ali" + character + "ce").build()));
+        }
+
+        assertRefused(tokens);
+    }
+
+    @Test
+    void acceptsASubjectInAnyScript() {
+        for (String subject : List.of("José da Silva", "李小龍", "مريم", "שרה")) {
+            String token = sign(valid().subject(subject).build());
+
+            assertThat(get(withToken(anonymous, token), "/api/things").getStatusCode().value()).as(subject).isEqualTo(200);
+        }
+    }
+
+    private void assertRefused(Map<String, String> tokens) {
         tokens.forEach((what, token) -> {
             ResponseEntity<String> response = get(withToken(anonymous, token), "/api/things");
 
